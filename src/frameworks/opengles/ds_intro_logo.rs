@@ -1,5 +1,5 @@
 //! Keep the original chapter-one HUD logo proportions on a wider drawable.
-use crate::gles::{gles2_raw as gl, GLES};
+use crate::gles::{gles11_raw as es1, gles2_raw as gl, GLES};
 use crate::mem::Mem;
 use std::ffi::c_void;
 
@@ -13,7 +13,10 @@ const LOGO_V: [f32; 2] = [139.0 / 512.0, 247.0 / 512.0];
 /// RenderHUD flushes a single quad with these arguments. The version and
 /// exact texture-region checks in the caller and `begin` scope the change.
 pub(super) fn sprite_batch(lr: u32, mode: u32, count: i32, index_type: u32) -> bool {
-    lr == 0x0054_aafc && mode == gl::TRIANGLES && count == 6 && index_type == gl::UNSIGNED_SHORT
+    matches!(lr, 0x0054_aafc | 0x0056_1a64)
+        && mode == gl::TRIANGLES
+        && count == 6
+        && index_type == gl::UNSIGNED_SHORT
 }
 
 struct ClientAttribute {
@@ -63,10 +66,16 @@ impl ClientAttribute {
     }
 
     fn value(&self, mem: &Mem, vertex: usize, component: usize) -> Option<f32> {
-        let size = if self.format == gl::FLOAT { 4 } else { 2 };
+        let size = if matches!(self.format, gl::FLOAT | es1::FIXED) {
+            4
+        } else {
+            2
+        };
         let address = (self.data as usize).checked_add(vertex * self.stride + component * size)?;
         let bytes = guest_bytes(mem, address, size)?;
-        if self.format == gl::FLOAT {
+        if self.format == es1::FIXED {
+            Some(i32::from_le_bytes(bytes.try_into().ok()?) as f32 / 65536.0)
+        } else if self.format == gl::FLOAT {
             Some(f32::from_le_bytes(bytes.try_into().ok()?))
         } else {
             let value = i16::from_le_bytes(bytes.try_into().ok()?) as f32;
@@ -77,6 +86,45 @@ impl ClientAttribute {
             })
         }
     }
+}
+
+/// Fixed-function sprite arrays use the ordinary OpenGL ES client array state.
+unsafe fn fixed_attribute(
+    gles: &mut dyn GLES,
+    state: [u32; 6],
+    min_values: i32,
+) -> Option<ClientAttribute> {
+    let [enabled, binding, size, scalar, stride_query, address] = state;
+    let mut buffer = 0;
+    let mut count = 0;
+    gles.GetIntegerv(binding, &mut buffer);
+    gles.GetIntegerv(size, &mut count);
+    if gles.IsEnabled(enabled) == 0 || buffer != 0 || count < min_values {
+        return None;
+    }
+    let mut format = 0;
+    let mut stride = 0;
+    gles.GetIntegerv(scalar, &mut format);
+    gles.GetIntegerv(stride_query, &mut stride);
+    let scalar_size = match format as u32 {
+        es1::SHORT => 2,
+        es1::FLOAT | es1::FIXED => 4,
+        _ => return None,
+    };
+    let stride = usize::try_from(if stride == 0 {
+        scalar_size * count
+    } else {
+        stride
+    })
+    .ok()?;
+    let mut pointer = std::ptr::null();
+    gles.GetPointerv(address, &mut pointer);
+    Some(ClientAttribute {
+        data: pointer.cast(),
+        stride,
+        format: format as u32,
+        normalized: false,
+    })
 }
 
 fn guest_bytes(mem: &Mem, address: usize, length: usize) -> Option<&[u8]> {
@@ -115,9 +163,15 @@ fn trace_once(bit: u32, arguments: std::fmt::Arguments<'_>) {
     }
 }
 
-pub(super) struct Saved {
-    location: i32,
-    matrix: [f32; 16],
+pub(super) enum Saved {
+    Shader {
+        location: i32,
+        matrix: [f32; 16],
+    },
+    Fixed {
+        previous_mode: u32,
+        projection: [f32; 16],
+    },
 }
 
 pub(super) unsafe fn begin(
@@ -125,23 +179,14 @@ pub(super) unsafe fn begin(
     mem: &Mem,
     indices: *const c_void,
 ) -> Option<Saved> {
-    if !gles.is_es2() {
-        return None;
-    }
     let mut texture = 0;
     gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut texture);
     if crate::ds_texid::lookup(texture as u32)?.key != HUD_ATLAS_KEY {
         return None;
     }
-    let mut program = 0;
     let mut elements = 0;
-    gles.GetIntegerv(gl::CURRENT_PROGRAM, &mut program);
     gles.GetIntegerv(gl::ELEMENT_ARRAY_BUFFER_BINDING, &mut elements);
-    trace_once(
-        1,
-        format_args!("confirmed atlas, program={program}, element buffer={elements}"),
-    );
-    if program <= 0 || elements != 0 {
+    if elements != 0 {
         return None;
     }
     let indices = guest_bytes(mem, indices as usize, 12)?;
@@ -150,6 +195,14 @@ pub(super) unsafe fn begin(
         *vertex = u16::from_le_bytes(bytes.try_into().ok()?) as usize;
     }
     if order.iter().any(|index| *index >= 4) {
+        return None;
+    }
+    if !gles.is_es2() {
+        return begin_fixed(gles, mem, order);
+    }
+    let mut program = 0;
+    gles.GetIntegerv(gl::CURRENT_PROGRAM, &mut program);
+    if program <= 0 {
         return None;
     }
     let program = program as u32;
@@ -176,15 +229,7 @@ pub(super) unsafe fn begin(
         u[corner] = tex_coord.value(mem, vertex, 0)? * uv_scale + uv_bias[0];
         v[corner] = tex_coord.value(mem, vertex, 1)? * uv_scale + uv_bias[1];
     }
-    let u_span = span(u)?;
-    let v_span = span(v)?;
-    trace_once(
-        4,
-        format_args!("UV span={u_span:?} {v_span:?}, scale={uv_scale}, bias={uv_bias:?}"),
-    );
-    if !same_span(u_span, LOGO_U)
-        || !(same_span(v_span, LOGO_V) || same_span(v_span, [1.0 - LOGO_V[1], 1.0 - LOGO_V[0]]))
-    {
+    if !logo_region(u, v) {
         return None;
     }
 
@@ -206,6 +251,33 @@ pub(super) unsafe fn begin(
     gles.GetUniformfv(program, location, matrix.as_mut_ptr());
     let mut viewport = [0; 4];
     gles.GetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
+    let (axis, center, factor) = fit(mem, position, order, u, v, matrix, viewport)?;
+    let fitted = fitted_matrix(matrix, axis, center, factor);
+    gles.UniformMatrix4fv(location, 1, 0, fitted.as_ptr());
+    Some(Saved::Shader { location, matrix })
+}
+
+fn logo_region(u: [f32; 6], v: [f32; 6]) -> bool {
+    let Some(u_span) = span(u) else {
+        return false;
+    };
+    let Some(v_span) = span(v) else {
+        return false;
+    };
+    trace_once(4, format_args!("UV span={u_span:?} {v_span:?}"));
+    same_span(u_span, LOGO_U)
+        && (same_span(v_span, LOGO_V) || same_span(v_span, [1.0 - LOGO_V[1], 1.0 - LOGO_V[0]]))
+}
+
+fn fit(
+    mem: &Mem,
+    position: ClientAttribute,
+    order: [usize; 6],
+    u: [f32; 6],
+    v: [f32; 6],
+    matrix: [f32; 16],
+    viewport: [i32; 4],
+) -> Option<(usize, f32, f32)> {
     let mut screen = [[0.0; 6]; 2];
     let mut horizontal = None;
     for (corner, vertex) in order.into_iter().enumerate() {
@@ -240,21 +312,98 @@ pub(super) unsafe fn begin(
         return None;
     }
     let center = (range[0] + range[1]) * 0.5;
-    let mut fitted = matrix;
-    for column in [0, 4, 8, 12] {
-        fitted[column + horizontal] =
-            matrix[column + horizontal] * factor + matrix[column + 3] * center * (1.0 - factor);
-    }
-    gles.UniformMatrix4fv(location, 1, 0, fitted.as_ptr());
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         echo!("[DSintro-logo] HUD atlas region fitted around its center: width={:.1} height={:.1} factor={:.4}", width * 0.5, height * 0.5, factor);
     }
-    Some(Saved { location, matrix })
+    Some((horizontal, center, factor))
+}
+
+fn fitted_matrix(matrix: [f32; 16], axis: usize, center: f32, factor: f32) -> [f32; 16] {
+    let mut fitted = matrix;
+    for column in [0, 4, 8, 12] {
+        fitted[column + axis] =
+            matrix[column + axis] * factor + matrix[column + 3] * center * (1.0 - factor);
+    }
+    fitted
+}
+
+unsafe fn begin_fixed(gles: &mut dyn GLES, mem: &Mem, order: [usize; 6]) -> Option<Saved> {
+    let tex_coord = fixed_attribute(
+        gles,
+        [
+            es1::TEXTURE_COORD_ARRAY,
+            es1::TEXTURE_COORD_ARRAY_BUFFER_BINDING,
+            es1::TEXTURE_COORD_ARRAY_SIZE,
+            es1::TEXTURE_COORD_ARRAY_TYPE,
+            es1::TEXTURE_COORD_ARRAY_STRIDE,
+            es1::TEXTURE_COORD_ARRAY_POINTER,
+        ],
+        2,
+    )?;
+    let mut texture = [0.0; 16];
+    gles.GetFloatv(es1::TEXTURE_MATRIX, texture.as_mut_ptr());
+    let mut u = [0.0; 6];
+    let mut v = [0.0; 6];
+    for (corner, vertex) in order.into_iter().enumerate() {
+        let x = tex_coord.value(mem, vertex, 0)?;
+        let y = tex_coord.value(mem, vertex, 1)?;
+        let w = texture[3] * x + texture[7] * y + texture[15];
+        u[corner] = (texture[0] * x + texture[4] * y + texture[12]) / w;
+        v[corner] = (texture[1] * x + texture[5] * y + texture[13]) / w;
+    }
+    if !logo_region(u, v) {
+        return None;
+    }
+    let position = fixed_attribute(
+        gles,
+        [
+            es1::VERTEX_ARRAY,
+            es1::VERTEX_ARRAY_BUFFER_BINDING,
+            es1::VERTEX_ARRAY_SIZE,
+            es1::VERTEX_ARRAY_TYPE,
+            es1::VERTEX_ARRAY_STRIDE,
+            es1::VERTEX_ARRAY_POINTER,
+        ],
+        3,
+    )?;
+    let mut projection = [0.0; 16];
+    let mut modelview = [0.0; 16];
+    let mut viewport = [0; 4];
+    gles.GetFloatv(es1::PROJECTION_MATRIX, projection.as_mut_ptr());
+    gles.GetFloatv(es1::MODELVIEW_MATRIX, modelview.as_mut_ptr());
+    gles.GetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
+    let matrix = std::array::from_fn(|i| {
+        let (row, column) = (i % 4, i / 4 * 4);
+        (0..4)
+            .map(|k| projection[k * 4 + row] * modelview[column + k])
+            .sum()
+    });
+    let (axis, center, factor) = fit(mem, position, order, u, v, matrix, viewport)?;
+    let mut previous_mode = 0;
+    gles.GetIntegerv(es1::MATRIX_MODE, &mut previous_mode);
+    gles.MatrixMode(es1::PROJECTION);
+    gles.LoadMatrixf(fitted_matrix(projection, axis, center, factor).as_ptr());
+    gles.MatrixMode(previous_mode as u32);
+    Some(Saved::Fixed {
+        previous_mode: previous_mode as u32,
+        projection,
+    })
 }
 
 pub(super) unsafe fn end(gles: &mut dyn GLES, saved: Option<Saved>) {
-    if let Some(saved) = saved {
-        gles.UniformMatrix4fv(saved.location, 1, 0, saved.matrix.as_ptr());
+    match saved {
+        Some(Saved::Shader { location, matrix }) => {
+            gles.UniformMatrix4fv(location, 1, 0, matrix.as_ptr())
+        }
+        Some(Saved::Fixed {
+            previous_mode,
+            projection,
+        }) => {
+            gles.MatrixMode(es1::PROJECTION);
+            gles.LoadMatrixf(projection.as_ptr());
+            gles.MatrixMode(previous_mode);
+        }
+        None => (),
     }
 }
