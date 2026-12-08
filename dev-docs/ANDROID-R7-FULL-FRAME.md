@@ -51,3 +51,52 @@ guest frame 固定**短边 320 逻辑点**，长边 `round(320 * aspect)`：菜�
 ## 回退
 
 `TOUCHHLE_DS_FULLFRAME=0`、启动器“全画幅：关闭”、或 `TOUCHHLE_DS_VIEWPORT_STRETCH=1`（旧的拉伸模式）都回到改动前的 3:2 呈现；原始 IPA、存档与已交付包不被读写或改写。
+
+## 构建（可离线复现）
+
+工具链：JDK 19、`E:/CodexProjects/DeadSpaceLegacy/work/android-sdk-fsr3`（NDK `25.2.9519653`、`cmake/3.31.6`、`platforms/android-35`）、Gradle 8.11.1、`aarch64-linux-android` rust target。`android/local.properties` 需写明 `sdk.dir` / `ndk.dir`，cargo-ndk 插件会读它（缺失时 `buildCargoNdkRelease` 直接失败）。
+
+**两个构建前置条件**（否则 APK 能装不能跑）：
+
+1. `android/app/src/main/assets/touchHLE_dylibs` 与 `touchHLE_fonts` 在 git 里是**占位文件**（内容是相对路径）。必须先用 `tools/materialize-android-assets.ps1` 或等价步骤换成真实目录，否则首个 IPA 加载就会在 `touchHLE_dylibs/libsqlite3.dylib` 上 panic（本轮实测：`Panic at src/fs.rs:444`）。
+2. Windows 上 clang 需要可写的 `TMP`/`TEMP`；沙箱默认临时目录会让 `ring` 的 C 编译报 `unable to make temporary file: Permission denied`。
+
+`vendor/boost` 是指向 `work/android-r53-vm-20261202/vendor/boost` 的 junction，不并入 vendor 提交。
+
+## 实机验收（2026-12-08/09，serial dc6ffe9）
+
+设备：Xiaomi 2405CRPFDC（`dizi`），Android 14/API 34，Adreno 610，物理 1200x1920、density 280、无挖孔上报、圆角半径 38、90 Hz。隔离包 `org.touchhle.android.somjs.r7trial`（交付候选，无原游戏）与 `...r7full`（仅验证，内含原版 1.3.34 IPA）。
+
+实测日志（`touchHLE_log.txt`）与 startup report：
+
+```
+[DSfullframe] auto: drawable=1920x1200 px guest=320x512 points (portrait) display_aspect=1.6000 guest_aspect=1.6000 base=1.500 safe=1920x1200+0+0 mode=wide (original projection already keeps the vertical field of view)
+[DSviewport] drawable=1920x1200 guest_frame=1536x960 viewport=1920x1200+0+0 rotation=LandscapeLeft fullframe=true application_bars=no
+[DSpresent] branch frame=5400 gpu_copy=false fsr3_ahb=None renderbuffer=1 size=960x1536
+report: width=960 height=1536 (EAGL renderbuffer) display.viewport=1920x1200+0+0
+```
+
+结论：来宾画布 **1536x960（=320x512 点 × scale 3，aspect 1.6）**，与 SDL drawable 同比例，present 只做 1.25× 等比放大，**左右上下一律无黑边**；`application_bars=no`。宽画幅按设计**未安装任何来宾断点**（`original projection kept (no guest code patched)`）。
+
+回退 A/B（prefs `fullframe=false`）：
+
+```
+[DSviewport] drawable=1920x1200 guest_frame=1440x960 viewport=1800x1200+60+0 rotation=LandscapeLeft fullframe=false application_bars=yes
+[DSpresent] ... size=960x1440
+report: width=960 height=1440 display.viewport=1800x1200+60+0 fullframe=false
+```
+
+即回到原始 3:2 画布 1440x960、左右各 60px 黑边。**来宾画布确实随设置变化**（960x1536 ↔ 960x1440），不是“只改宿主几何”。
+
+运行中改变显示形状（`wm size 1920x1440`，4:3）：
+
+```
+[DSviewport] drawable=1920x1440 guest_frame=1536x960 viewport=1920x1200+0+120 rotation=LandscapeLeft application_bars=yes
+```
+
+宿主几何**即时重算**为等比适配（上下各 120px），无拉伸/裁切；`wm size reset` 后立刻恢复 `viewport=1920x1200+0+0 application_bars=no`，**没有永久黑边**。但来宾画布仍是 1536x960——原版不会在窗口尺寸变化时重跑布局，`Window::rotate_device` 也只设置 SDL 方向提示，不回调 UIKit 旋转。因此**运行中画幅变化只能等比适配（有边），不能跟随重排**；两端横屏方向比例相同，正常翻身仍是全画幅。这是明确待修边界（需来宾重排，属于后续工作），不是纯缩放错误。
+
+画面证据：难度选择页与走廊实玩（教程提示“按住角色并滑动…”、绿色触控箭头、RIG 生命条）在 1920x1200 上满幅显示，人物与圆形 HUD 无变形；三帧边缘检测 `persistent_strip_px` 全 0（`no_persistent_black_strip`）。安全区在该机 insets 全 0，控件未被缩放/偏移；安全区机制另由 12+142 项单测覆盖。
+
+未做：物理翻转确认（应用要求用户点确认按钮）、挖孔/折叠真机安全区、FPS 长期表现。
+

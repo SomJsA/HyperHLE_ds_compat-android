@@ -45,6 +45,7 @@
 - 默认自动跟实际物理 drawable：`prepare()` 在 `Window::new` 之前用真实 drawable 推导 guest frame 并写入 `options.host_screen_size`，`UIScreen.bounds` 与 `viewport()` 必须用同一个值，否则来宾画面会被拉伸或加黑边。只有窄于 3:2 才安装 `m3g::Camera::SetPerspective`（0x004da734）断点放大 fov；宽画幅不改来宾代码。断点仍需导出符号与 10 条指令全指纹，未知代码保持原路径。
 - 比例/视野/安全区公式只在 `src/ds_display_frame.rs`（Rust）与 `DisplayFrameGeometry`（Java，无 `android.*`）各一份，用例同源；不要在窗口/呈现代码里另写比例档位或设备名判断。安全区只来自系统 `WindowInsets`/`DisplayCutout`，只约束宿主绘制的控件，渲染背景仍覆盖整个 drawable——把图像缩进安全区等于程序自己加黑边。
 - 旋转或 SDL surface 重建后呈现几何每帧重算，不得缓存；`[DSviewport]` 与 startup report 的 `display` 段记录真实 drawable/guest frame/viewport/旋转/insets。`TOUCHHLE_DS_FULLFRAME=0` 或启动器“全画幅：关闭”回退原味 3:2。见 `dev-docs/ANDROID-R7-FULL-FRAME.md`；策略与 PC R6 证据在 `D:/DeadSpaceR6/report/r7-display-20261208/`。
+- APK 构建前置：`assets/touchHLE_dylibs` 与 `assets/touchHLE_fonts` 在 git 里只是占位文件，必须先 materialize 成真实目录，否则首个 IPA 加载即在 `touchHLE_dylibs/libsqlite3.dylib` panic；`android/local.properties` 需写 `sdk.dir`/`ndk.dir`，Windows 下还要给 clang 一个可写 `TMP`。来宾画布只在启动时按 `UIScreen.bounds` 定尺寸，运行中改变窗口画幅只能等比适配（有边），不会重排。
 
 ## 运行与证据
 

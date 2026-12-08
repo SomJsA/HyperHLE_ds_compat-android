@@ -4483,11 +4483,34 @@ impl Window {
     ) {
         static LAST: std::sync::atomic::AtomicU64 =
             std::sync::atomic::AtomicU64::new(u64::MAX);
-        let key = ((screen_width as u64) << 32) | screen_height as u64;
+        let (x, y, width, height) = viewport;
+        let rotation = match self.device_orientation {
+            DeviceOrientation::Portrait => 0u64,
+            DeviceOrientation::PortraitUpsideDown => 1,
+            DeviceOrientation::LandscapeLeft => 2,
+            DeviceOrientation::LandscapeRight => 3,
+        };
+        // Logged once per *presentation shape*, not just per drawable extent:
+        // the guest frame, the rotation and the fitted viewport are all part of
+        // what a player sees, so a rotation into landscape (the usual Android
+        // startup path) and any later resize must produce a fresh line rather
+        // than reusing the stale pre-rotation one.
+        let mut key: u64 = screen_width as u64;
+        for part in [
+            screen_height as u64,
+            x as u64,
+            y as u64,
+            width as u64,
+            height as u64,
+            rotation,
+            app_width as u64,
+            app_height as u64,
+        ] {
+            key = key.wrapping_mul(0x0000_0100_0000_01b3).wrapping_add(part);
+        }
         if LAST.swap(key, std::sync::atomic::Ordering::Relaxed) == key {
             return;
         }
-        let (x, y, width, height) = viewport;
         let bars = screen_width.saturating_sub(width) > 1 || screen_height.saturating_sub(height) > 1;
         log!(
             "[DSviewport] drawable={}x{} guest_frame={}x{} viewport={}x{}+{}+{} rotation={:?} \
