@@ -15,6 +15,9 @@ use crate::objc::nil;
 use crate::Environment;
 use std::slice::from_raw_parts;
 
+#[cfg(target_os = "android")]
+#[path = "ds_intro_logo.rs"]
+mod ds_intro_logo;
 #[path = "ds_input_region.rs"]
 mod ds_input_region;
 #[path = "ds_qte.rs"]
@@ -2816,6 +2819,10 @@ fn glDrawElements(
             }
         }
     }
+    #[cfg(target_os = "android")]
+    let fit_intro_logo = ds_intro_logo::sprite_batch(
+        env.cpu.regs()[crate::cpu::Cpu::LR], mode, count, type_,
+    ) && crate::ds_full_frame::guest_frame().is_some();
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let disabled_arrays = guard_client_vertex_arrays(gles, mem);
         let fog_state_backup = clamp_fog_state_values(gles);
@@ -2841,7 +2848,15 @@ fn glDrawElements(
             indices,
             gles11::ELEMENT_ARRAY_BUFFER_BINDING,
         );
+        #[cfg(target_os = "android")]
+        let intro_logo = if fit_intro_logo {
+            ds_intro_logo::begin(gles, mem, indices)
+        } else {
+            None
+        };
         gles.DrawElements(mode, count, type_, indices);
+        #[cfg(target_os = "android")]
+        ds_intro_logo::end(gles, intro_logo);
         crate::gles::ds_fog_scope::end(gles,shader_fog_saved);
         restore_fog_state_values(gles, fog_state_backup);
         for index in disabled_arrays {
