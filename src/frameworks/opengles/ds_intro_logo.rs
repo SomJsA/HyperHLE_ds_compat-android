@@ -3,12 +3,23 @@ use crate::gles::{gles11_raw as es1, gles2_raw as gl, GLES};
 use crate::mem::Mem;
 use std::ffi::c_void;
 
-/// The first UI-ingame atlas in original 1.3.34, not the separate splash or
-/// main-menu atlas. A draw must also sample exactly the logo's atlas region.
-const HUD_ATLAS_KEY: u32 = 0x72f0_93c6;
+// Original 1.3.34's HUD atlases contain the same sprite at different offsets.
 const BASE_QUAD_ASPECT: f32 = 280.0 / 89.0;
-const LOGO_U: [f32; 2] = [2.0 / 1024.0, 407.0 / 1024.0];
-const LOGO_V: [f32; 2] = [139.0 / 512.0, 247.0 / 512.0];
+type AtlasRegion = ([f32; 2], [f32; 2]);
+
+fn logo_atlas_region(key: u32) -> Option<AtlasRegion> {
+    match key {
+        0x72f0_93c6 => Some((
+            [2.0 / 1024.0, 407.0 / 1024.0],
+            [139.0 / 512.0, 247.0 / 512.0],
+        )),
+        0x15cc_1142 => Some((
+            [966.0 / 2048.0, 1776.0 / 2048.0],
+            [2.0 / 2048.0, 218.0 / 2048.0],
+        )),
+        _ => None,
+    }
+}
 
 /// RenderHUD flushes a single quad with these arguments. The version and
 /// exact texture-region checks in the caller and `begin` scope the change.
@@ -181,9 +192,7 @@ pub(super) unsafe fn begin(
 ) -> Option<Saved> {
     let mut texture = 0;
     gles.GetIntegerv(gl::TEXTURE_BINDING_2D, &mut texture);
-    if crate::ds_texid::lookup(texture as u32)?.key != HUD_ATLAS_KEY {
-        return None;
-    }
+    let region = logo_atlas_region(crate::ds_texid::lookup(texture as u32)?.key)?;
     let mut elements = 0;
     gles.GetIntegerv(gl::ELEMENT_ARRAY_BUFFER_BINDING, &mut elements);
     if elements != 0 {
@@ -198,7 +207,7 @@ pub(super) unsafe fn begin(
         return None;
     }
     if !gles.is_es2() {
-        return begin_fixed(gles, mem, order);
+        return begin_fixed(gles, mem, order, region);
     }
     let mut program = 0;
     gles.GetIntegerv(gl::CURRENT_PROGRAM, &mut program);
@@ -229,7 +238,7 @@ pub(super) unsafe fn begin(
         u[corner] = tex_coord.value(mem, vertex, 0)? * uv_scale + uv_bias[0];
         v[corner] = tex_coord.value(mem, vertex, 1)? * uv_scale + uv_bias[1];
     }
-    if !logo_region(u, v) {
+    if !logo_region(u, v, region) {
         return None;
     }
 
@@ -257,7 +266,7 @@ pub(super) unsafe fn begin(
     Some(Saved::Shader { location, matrix })
 }
 
-fn logo_region(u: [f32; 6], v: [f32; 6]) -> bool {
+fn logo_region(u: [f32; 6], v: [f32; 6], region: AtlasRegion) -> bool {
     let Some(u_span) = span(u) else {
         return false;
     };
@@ -265,8 +274,10 @@ fn logo_region(u: [f32; 6], v: [f32; 6]) -> bool {
         return false;
     };
     trace_once(4, format_args!("UV span={u_span:?} {v_span:?}"));
-    same_span(u_span, LOGO_U)
-        && (same_span(v_span, LOGO_V) || same_span(v_span, [1.0 - LOGO_V[1], 1.0 - LOGO_V[0]]))
+    let (expected_u, expected_v) = region;
+    same_span(u_span, expected_u)
+        && (same_span(v_span, expected_v)
+            || same_span(v_span, [1.0 - expected_v[1], 1.0 - expected_v[0]]))
 }
 
 fn fit(
@@ -328,7 +339,12 @@ fn fitted_matrix(matrix: [f32; 16], axis: usize, center: f32, factor: f32) -> [f
     fitted
 }
 
-unsafe fn begin_fixed(gles: &mut dyn GLES, mem: &Mem, order: [usize; 6]) -> Option<Saved> {
+unsafe fn begin_fixed(
+    gles: &mut dyn GLES,
+    mem: &Mem,
+    order: [usize; 6],
+    region: AtlasRegion,
+) -> Option<Saved> {
     let tex_coord = fixed_attribute(
         gles,
         [
@@ -352,7 +368,7 @@ unsafe fn begin_fixed(gles: &mut dyn GLES, mem: &Mem, order: [usize; 6]) -> Opti
         u[corner] = (texture[0] * x + texture[4] * y + texture[12]) / w;
         v[corner] = (texture[1] * x + texture[5] * y + texture[13]) / w;
     }
-    if !logo_region(u, v) {
+    if !logo_region(u, v, region) {
         return None;
     }
     let position = fixed_attribute(
