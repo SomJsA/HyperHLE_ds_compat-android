@@ -54,6 +54,10 @@ public class LauncherActivity extends Activity {
     static final String KEY_SCALE = "scale_hack";
     static final String KEY_CAP = "fps_cap";
     static final String KEY_STRETCH = "viewport_stretch";
+    /** R7 automatic full-frame (default on): the guest frame follows the real
+     *  drawable instead of the emulated 3:2 panel. Rollback is this key = false
+     *  or {@code TOUCHHLE_DS_FULLFRAME=0}. */
+    static final String KEY_FULLFRAME = "fullframe";
     static final String KEY_FAST_PRESENT = "fast_present";
     static final String KEY_SKIP_READBACK = "skip_readback";
     static final String KEY_GPU_COPY = "gpu_present_copy";
@@ -151,6 +155,8 @@ public class LauncherActivity extends Activity {
     private TextView primaryResolution;
     private int fpsCap;
     private boolean stretchViewport;
+    private boolean fullFrame;
+    private Button fullFrameButton;
     private int fsrMode;
     private boolean aaEnabled;
     private int sharpenTenths;
@@ -212,6 +218,7 @@ public class LauncherActivity extends Activity {
         scaleHack = prefs.getInt(KEY_SCALE, LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
         fpsCap = prefs.getInt(KEY_CAP, 0);
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
+        fullFrame = LaunchReview.fullFrame(prefs);
         fsrMode = prefs.getInt(KEY_FSR, 0);
         aaEnabled = prefs.getBoolean(KEY_AA, false);
         sharpenTenths = prefs.getInt(KEY_SHARPEN, 0);
@@ -591,7 +598,7 @@ public class LauncherActivity extends Activity {
             scaleHack = scaleHack >= 8 ? 1 : scaleHack + 1;
             updateChoiceLabels();onQualitySettingChanged();
         });
-        primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport),13,COLOR_TEXT,false);
+        primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
         qualityBlock.addView(primaryResolution);
         CheckBox lightingToggle=addToggle(qualityBlock,L("高级光影"),
                 L("恢复护甲与环境反光、动态灯光等原生高档效果；普通版默认关闭，HD版默认开启。"),LaunchReview.lighting(prefs));
@@ -873,6 +880,16 @@ public class LauncherActivity extends Activity {
         });
         stretchButton = addCycleButton(advancedContainer, "", v -> {
             stretchViewport = !stretchViewport;
+            updateChoiceLabels();
+            onQualitySettingChanged();
+        });
+        fullFrameButton = addCycleButton(advancedContainer, "", v -> {
+            fullFrame = !fullFrame;
+            // Stretch distorts the original 3:2 frame on purpose; the automatic
+            // full-frame candidate never does, so they are mutually exclusive.
+            if (fullFrame) {
+                stretchViewport = false;
+            }
             updateChoiceLabels();
             onQualitySettingChanged();
         });
@@ -1159,7 +1176,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void updateChoiceLabels() {
-        if (primaryResolution!=null) primaryResolution.setText(LaunchReview.resolution(this,scaleHack,stretchViewport));
+        if (primaryResolution!=null) primaryResolution.setText(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame));
         String scaleText;
         if (scaleHack <= 1) {
             scaleText = L("内部渲染：1× 性能");
@@ -1186,6 +1203,13 @@ public class LauncherActivity extends Activity {
         stretchButton.setText((stretchViewport
                 ? L("画面比例：拉伸铺满（会变形）")
                 : L("画面比例：保持 3:2")) + "   ›");
+        if (fullFrameButton != null) {
+            fullFrameButton.setText((fullFrame
+                    ? LauncherLanguage.text("全画幅：自动（跟随实际屏幕）",
+                            "Full frame: auto (follows the real display)")
+                    : LauncherLanguage.text("全画幅：关闭（原味 3:2）",
+                            "Full frame: off (original 3:2)")) + "   ›");
+        }
 
         String fsrText;
         if (fsrMode == 1) {
@@ -1468,6 +1492,7 @@ public class LauncherActivity extends Activity {
                 .putInt(KEY_SCALE, scaleHack)
                 .putInt(KEY_CAP, fpsCap)
                 .putBoolean(KEY_STRETCH, stretchViewport)
+                .putBoolean(KEY_FULLFRAME, fullFrame)
                 .putInt(KEY_FSR, fsrMode)
                 .putBoolean(KEY_AA, aaEnabled)
                 .putInt(KEY_SHARPEN, sharpenTenths)
@@ -1665,7 +1690,7 @@ public class LauncherActivity extends Activity {
 
     private void startGame() {
         if (!prefs.getBoolean(LaunchReview.REVIEWED,false)) {
-            LaunchReview.show(this,prefs,scaleHack,stretchViewport,(text,lighting,textures,scale,language)-> {
+            LaunchReview.show(this,prefs,scaleHack,stretchViewport,fullFrame,(text,lighting,textures,scale,language)-> {
                 scaleHack=scale;
                 bundledTextures=textures;
                 prefs.edit().putBoolean("overlay_enabled",text).putBoolean(LaunchReview.LIGHTING,lighting)

@@ -40,6 +40,12 @@
 - 新Android分发默认应用专属Documents/DeadSpace IOS移植；保留已有旧根。游戏/ZIP/编辑器/节点/provider必须用RuntimeStorage统一解析，不能只改MainActivity。schema1共享PC路径契约，未知/损坏布局或配置拒绝写入；应用专属Documents不能宣称公共SAF目录已经桥接。稳定宿主applicationId含somjs，与原生com.ea.deadspace.bv和Java/JNI namespace独立。
 - 启动自检只读取本次目录且PID相符的实际报告；请求/生效/待确认/回退影响分别展示。未知硬件请求短测，未经产品内同意不执行，不自动覆盖用户画质。有效开火state3等游戏帧和完整被抓阶段必须保留；不能靠过窄状态白名单隐去长帧。当前HUD/world/player要一致，原生present而非界面刷新才计数。
 
+## Android R7 自动全画幅
+
+- 默认自动跟实际物理 drawable：`prepare()` 在 `Window::new` 之前用真实 drawable 推导 guest frame 并写入 `options.host_screen_size`，`UIScreen.bounds` 与 `viewport()` 必须用同一个值，否则来宾画面会被拉伸或加黑边。只有窄于 3:2 才安装 `m3g::Camera::SetPerspective`（0x004da734）断点放大 fov；宽画幅不改来宾代码。断点仍需导出符号与 10 条指令全指纹，未知代码保持原路径。
+- 比例/视野/安全区公式只在 `src/ds_display_frame.rs`（Rust）与 `DisplayFrameGeometry`（Java，无 `android.*`）各一份，用例同源；不要在窗口/呈现代码里另写比例档位或设备名判断。安全区只来自系统 `WindowInsets`/`DisplayCutout`，只约束宿主绘制的控件，渲染背景仍覆盖整个 drawable——把图像缩进安全区等于程序自己加黑边。
+- 旋转或 SDL surface 重建后呈现几何每帧重算，不得缓存；`[DSviewport]` 与 startup report 的 `display` 段记录真实 drawable/guest frame/viewport/旋转/insets。`TOUCHHLE_DS_FULLFRAME=0` 或启动器“全画幅：关闭”回退原味 3:2。见 `dev-docs/ANDROID-R7-FULL-FRAME.md`；策略与 PC R6 证据在 `D:/DeadSpaceR6/report/r7-display-20261208/`。
+
 ## 运行与证据
 
 - PC 优先 `TOUCHHLE_DS_CONTROL_INBOX` 和隐藏测试进程；不注入宿主键鼠、不强制前台。不终止未知进程/VM。

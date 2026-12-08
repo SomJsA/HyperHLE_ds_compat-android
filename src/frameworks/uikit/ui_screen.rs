@@ -15,6 +15,14 @@ pub struct State {
 }
 
 fn screen_size_for_current_orientation(env: &mut crate::Environment) -> (u32, u32) {
+    // R7 automatic full-frame: when the host measured a real drawable and the
+    // exact original bundle armed, the guest must see the same frame the
+    // presenter uses, otherwise the image would be stretched or letterboxed.
+    // The value is portrait ordered, exactly like the original panel size.
+    if let Some((width, height)) = crate::ds_full_frame::guest_frame() {
+        return (width, height);
+    }
+
     let (portrait_width, portrait_height) = env.window().device_family().portrait_size();
 
     if std::env::var_os("TOUCHHLE_LANDSCAPE_UISCREEN_BOUNDS").is_some() {

@@ -16,10 +16,16 @@ import android.widget.TextView;
 final class LaunchReview {
     static final String LIGHTING = "advanced_lighting";
     static final String REVIEWED = "launch_review_r4_completed";
+    /** R7 automatic full-frame switch. Default on: follow the real drawable. */
+    static final String FULLFRAME = LauncherActivity.KEY_FULLFRAME;
     interface Confirm { void accept(boolean text, boolean lighting, boolean textures, int scale, String language); }
     private static String t(String value) { return LauncherLanguage.text(value); }
     static boolean lighting(SharedPreferences preferences) {
         return preferences.getBoolean(LIGHTING, BuildConfig.BUNDLED_TEXTURES);
+    }
+    /** Automatic full-frame: on unless the user explicitly turned it off. */
+    static boolean fullFrame(SharedPreferences preferences) {
+        return preferences.getBoolean(FULLFRAME, true);
     }
     static boolean textures(SharedPreferences preferences) {
         return preferences.getBoolean("bundled_textures", BuildConfig.BUNDLED_TEXTURES);
@@ -34,13 +40,28 @@ final class LaunchReview {
         int scale=shortEdge/320;
         return Math.max(1,Math.min(Math.max(1,maxScale),scale));
     }
-    static String resolution(Context context, int scale, boolean stretch) {
+    static String resolution(Context context, int scale, boolean stretch, boolean fullframe) {
         DisplayMetrics metrics=new DisplayMetrics();
         android.view.WindowManager manager=(android.view.WindowManager)context.getSystemService(Context.WINDOW_SERVICE);
         if(manager!=null) manager.getDefaultDisplay().getRealMetrics(metrics);
         else metrics.setTo(context.getResources().getDisplayMetrics());
         int width=Math.max(metrics.widthPixels,metrics.heightPixels);
         int height=Math.min(metrics.widthPixels,metrics.heightPixels);
+        if (fullframe) {
+            // Automatic full-frame: report what will really be used. The guest
+            // keeps 320 logical points on the short side and the internal
+            // renderer follows the real drawable aspect, so the game viewport is
+            // the whole display - no application bars, no stretch, no crop.
+            int[] points = DisplayFrameGeometry.guestPoints(width, height);
+            if (points != null) {
+                int[] internal = DisplayFrameGeometry.internalPixels(points, scale);
+                return t("内部渲染")+": "+scale+"× · "+internal[0]+" × "+internal[1]
+                        +"\n"+t("输出分辨率")+": "+width+" × "+height+" · "+t("设备屏幕")
+                        +"\n"+t("游戏视区")+": "+width+" × "+height+" · "
+                        +LauncherLanguage.text("全画幅（画面比例随屏幕，不拉伸不裁切）",
+                                "full frame (aspect follows the display, no stretch, no crop)");
+            }
+        }
         int viewWidth=width,viewHeight=height;
         if (!stretch) {
             if ((long)width*2>(long)height*3) viewWidth=height*3/2;
@@ -50,8 +71,11 @@ final class LaunchReview {
                 +"\n"+t("输出分辨率")+": "+width+" × "+height+" · "+t("设备屏幕")
                 +"\n"+t("游戏视区")+": "+viewWidth+" × "+viewHeight;
     }
+    static String resolution(Context context, int scale, boolean stretch) {
+        return resolution(context, scale, stretch, false);
+    }
     static void show(Activity activity, SharedPreferences preferences, int currentScale,
-                     boolean stretch, Confirm confirm) {
+                     boolean stretch, boolean fullframe, Confirm confirm) {
         LinearLayout body=new LinearLayout(activity);body.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(20*activity.getResources().getDisplayMetrics().density+.5f);
         body.setPadding(pad,pad,pad,pad);
@@ -87,10 +111,10 @@ final class LaunchReview {
                 new String[]{"1× · 480 × 320","2× · 960 × 640","3× · 1440 × 960","4× · 1920 × 1280",
                         "5× · 2400 × 1600","6× · 2880 × 1920","7× · 3360 × 2240","8× · 3840 × 2560"}));
         scale.setSelection(Math.max(0,Math.min(7,currentScale-1)));body.addView(scale);
-        TextView output=new TextView(activity);output.setText(resolution(activity,currentScale,stretch));body.addView(output);
+        TextView output=new TextView(activity);output.setText(resolution(activity,currentScale,stretch,fullframe));body.addView(output);
         scale.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onItemSelected(android.widget.AdapterView<?> parent,android.view.View view,int position,long id) {
-                output.setText(resolution(activity,position+1,stretch));
+                output.setText(resolution(activity,position+1,stretch,fullframe));
             }
             public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });

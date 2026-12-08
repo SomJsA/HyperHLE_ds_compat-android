@@ -26,6 +26,14 @@ final class ChapterOverlayView extends View {
     private final RectF panel = new RectF();
     private final Typeface font;
     private final boolean stretch;
+    /**
+     * R7 automatic full-frame: the guest canvas fills the whole drawable, so the
+     * overlay must use the whole view too. Only the reported safe-area insets
+     * move the panels, never the image.
+     */
+    private final boolean fullframe;
+    /** System-reported safe-area insets in physical pixels. */
+    private int safeLeft, safeTop, safeRight, safeBottom;
     private boolean running;
     private boolean bridgeReady;
     private long lastSnapshot;
@@ -44,8 +52,13 @@ final class ChapterOverlayView extends View {
     }
 
     ChapterOverlayView(Context context, boolean stretch) {
+        this(context, stretch, false);
+    }
+
+    ChapterOverlayView(Context context, boolean stretch, boolean fullframe) {
         super(context);
         this.stretch = stretch;
+        this.fullframe = fullframe;
         try { typography=new ChapterTypography(context); } catch(Exception e) {throw new IllegalStateException("Chapter fonts unavailable",e);}
         // Failure throws before the view is attached/acknowledged; native drawing
         // remains enabled. Use a dedicated font, not the guest font substitution.
@@ -78,6 +91,59 @@ final class ChapterOverlayView extends View {
         invalidate();
     }
 
+    /**
+     * Update the safe area the panels must stay inside.
+     *
+     * <p>Insets are the system-reported obstruction in physical pixels (display
+     * cutout, bars, hinge). They never move or shrink the rendered image - the
+     * guest already covers the whole drawable - so a sensor cutout is not turned
+     * into an application-drawn black bar.
+     */
+    void setSafeInsets(int left, int top, int right, int bottom) {
+        // Store the reported values verbatim; clamping happens at draw time so
+        // an inset handed over before the first layout (width 0) is not lost and
+        // a bogus hand-off can never collapse the panels.
+        int clampedLeft = Math.max(0, left);
+        int clampedTop = Math.max(0, top);
+        int clampedRight = Math.max(0, right);
+        int clampedBottom = Math.max(0, bottom);
+        if (clampedLeft == safeLeft && clampedTop == safeTop
+                && clampedRight == safeRight && clampedBottom == safeBottom) {
+            return;
+        }
+        safeLeft = clampedLeft;
+        safeTop = clampedTop;
+        safeRight = clampedRight;
+        safeBottom = clampedBottom;
+        invalidate();
+    }
+
+    /**
+     * The rectangle the overlay text may use, as {@code {x, y, width, height}}.
+     *
+     * <p>In full-frame mode this is the whole safe area: the guest canvas has the
+     * real display aspect, so clamping to 3:2 would place chapter titles and
+     * subtitles in the wrong place. Without full-frame the original 3:2 (or
+     * explicit stretch) composition is preserved exactly as before.
+     */
+    private float[] contentRect() {
+        int[] insets = DisplayFrameGeometry.clampInsets(getWidth(), getHeight(),
+                safeLeft, safeTop, safeRight, safeBottom);
+        float left = insets[0], top = insets[1];
+        float width = Math.max(1, getWidth() - insets[0] - insets[2]);
+        float height = Math.max(1, getHeight() - insets[1] - insets[3]);
+        if (fullframe) {
+            return new float[]{left, top, width, height};
+        }
+        float contentWidth = width, contentHeight = height;
+        if (!stretch) {
+            if (contentWidth / contentHeight > 1.5f) { contentWidth = contentHeight * 1.5f; }
+            else { contentHeight = contentWidth / 1.5f; }
+        }
+        return new float[]{left + (width - contentWidth) / 2f, top + (height - contentHeight) / 2f,
+                contentWidth, contentHeight};
+    }
+
     @Override protected void onDetachedFromWindow() {
         setRunning(false);
         super.onDetachedFromWindow();
@@ -87,15 +153,12 @@ final class ChapterOverlayView extends View {
         super.onDraw(canvas);
         if (getWidth() == 0 || getHeight() == 0) { return; }
         OverlayStyle.poll();
-        float cw = getWidth(), ch = getHeight();
-        if (!stretch) {
-            if (cw / ch > 1.5f) { cw = ch * 1.5f; }
-            else { ch = cw / 1.5f; }
-        }
+        float[] rect = contentRect();
+        float cw = rect[2], ch = rect[3];
         if (subtitles != null) {
-            subtitles.draw(canvas, running, (getWidth() - cw) / 2f, (getHeight() - ch) / 2f, cw, ch);
+            subtitles.draw(canvas, running, rect[0], rect[1], cw, ch);
         }
-        if (objectives != null) { objectives.draw(canvas, running, (getWidth()-cw)/2f, (getHeight()-ch)/2f, cw, ch); }
+        if (objectives != null) { objectives.draw(canvas, running, rect[0], rect[1], cw, ch); }
         if (!running) { return; }
         boolean chapterEnabled=OverlayStyle.layer("chapter", "").enabled();
         if (bridgeReady != chapterEnabled) {
@@ -132,9 +195,8 @@ final class ChapterOverlayView extends View {
 
     private void drawChapter(Canvas canvas, int chapter, float opacity) {
         String id=String.format(java.util.Locale.ROOT,"CHAPTER_%02d_GAME_TITLE",chapter);
-        float cw=getWidth(),ch=getHeight();
-        if (!stretch) { if(cw/ch>1.5f){cw=ch*1.5f;}else{ch=cw/1.5f;} }
-        typography.draw(canvas,chapter,opacity,(getWidth()-cw)/2f,(getHeight()-ch)/2f,cw,ch);
+        float[] rect = contentRect();
+        typography.draw(canvas,chapter,opacity,rect[0],rect[1],rect[2],rect[3]);
     }
 
     AlertDialog subtitleSettings(Runnable closed) {

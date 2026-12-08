@@ -91,6 +91,13 @@ public class MainActivity extends SDLActivity {
     private ChapterOverlayView chapterOverlay;
     private SaveNodeMonitor saveNodeMonitor;
     private final Runnable fpsUpdateRunnable = this::updateFpsOverlay;
+    /**
+     * R7 automatic full-frame: ask the native presenter to derive the guest
+     * frame from the real drawable instead of the emulated 3:2 panel.
+     */
+    private boolean fullFrame;
+    /** Last safe-area insets actually reported by the system, in physical px. */
+    private int[] safeInsets = new int[]{0, 0, 0, 0};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -120,7 +127,8 @@ public class MainActivity extends SDLActivity {
         if (chapterOverlayEnabled()) {
             try {
                 chapterOverlay = new ChapterOverlayView(this,
-                        getIntent().getBooleanExtra("viewport_stretch", false));
+                        getIntent().getBooleanExtra("viewport_stretch", false), fullFrame);
+                chapterOverlay.setSafeInsets(safeInsets[0], safeInsets[1], safeInsets[2], safeInsets[3]);
                 mLayout.addView(chapterOverlay, new RelativeLayout.LayoutParams(
                         RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
             } catch (RuntimeException | LinkageError error) {
@@ -204,8 +212,159 @@ public class MainActivity extends SDLActivity {
                 : ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE);
     }
 
-    private void installRotationConfirmation() {
-        rotateScreenButton = new Button(this);
+    /**
+     * Real drawable extent in physical pixels, landscape ordered.
+     *
+     * <p>Read from the actual display rather than a device table: the same APK
+     * then follows an external display, a wide notch phone, a 4:3 tablet, a
+     * square folded window or a foldable's continuous area with no per-device
+     * code. Returns {@code null} when the system reports nothing usable, in
+     * which case the native side keeps the original 3:2 frame.
+     */
+    private int[] measuredDrawable() {
+        android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+        WindowManager manager = getWindowManager();
+        if (manager == null) {
+            return null;
+        }
+        Display display = manager.getDefaultDisplay();
+        if (display == null) {
+            return null;
+        }
+        display.getRealMetrics(metrics);
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            return null;
+        }
+        return DisplayFrameGeometry.landscape(metrics.widthPixels, metrics.heightPixels);
+    }
+
+    /**
+     * Display-cutout safe insets in physical pixels, in the current rotation.
+     *
+     * <p>Available before the window is attached (which is when the native
+     * thread starts), unlike {@code getRootWindowInsets()}. API 27 and older
+     * report no cutout, which is correct for those devices.
+     */
+    private int[] cutoutSafeInsets() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return new int[]{0, 0, 0, 0};
+        }
+        WindowManager manager = getWindowManager();
+        Display display = manager == null ? null : manager.getDefaultDisplay();
+        if (display == null) {
+            return new int[]{0, 0, 0, 0};
+        }
+        android.view.DisplayCutout cutout = display.getCutout();
+        if (cutout == null) {
+            return new int[]{0, 0, 0, 0};
+        }
+        return new int[]{cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                cutout.getSafeInsetRight(), cutout.getSafeInsetBottom()};
+    }
+
+    /**
+     * Live safe-area insets of the attached window, falling back to the launch
+     * cutout measurement. API 30+ combines system bars, cutout and hinge, so a
+     * foldable's seam and a transient bar are both honoured.
+     */
+    private int[] liveSafeInsets() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return cutoutSafeInsets();
+        }
+        View decor = getWindow().getDecorView();
+        WindowInsets insets = decor.getRootWindowInsets();
+        if (insets == null) {
+            return cutoutSafeInsets();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.graphics.Insets combined = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            return new int[]{combined.left, combined.top, combined.right, combined.bottom};
+        }
+        return new int[]{insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom()};
+    }
+
+    /**
+     * Hand the measured drawable and safe area to the native presenter before
+     * the guest starts.
+     *
+     * <p>The rendered background covers the whole drawable including any sensor
+     * cutout; the insets are only the region host-drawn controls stay inside, so
+     * a non-drawable sensor area is never converted into an application-drawn
+     * black bar.
+     */
+    private void configureDisplayFrame() {
+        android.content.SharedPreferences preferences =
+                getSharedPreferences(LauncherActivity.PREFS, MODE_PRIVATE);
+        fullFrame = getIntent().hasExtra("fullframe")
+                ? getIntent().getBooleanExtra("fullframe", true)
+                : LaunchReview.fullFrame(preferences);
+        if (getIntent().getBooleanExtra("viewport_stretch", false)) {
+            // The legacy stretch mode deliberately distorts the original frame;
+            // it and the automatic full-frame candidate are mutually exclusive.
+            fullFrame = false;
+        }
+        int[] drawable = measuredDrawable();
+        int[] insets = cutoutSafeInsets();
+        safeInsets = insets;
+        if (fullFrame) {
+            setEnv("TOUCHHLE_DS_FULLFRAME", "1");
+        } else {
+            setEnv("TOUCHHLE_DS_FULLFRAME", "0");
+        }
+        if (drawable == null) {
+            unsetEnv("TOUCHHLE_DS_FULLFRAME_DRAWABLE");
+            Log.w(TAG, "[DSdisplay] no usable drawable reported; the original 3:2 frame is kept");
+        } else {
+            setEnv("TOUCHHLE_DS_FULLFRAME_DRAWABLE", DisplayFrameGeometry.formatDrawable(drawable[0], drawable[1]));
+        }
+        setEnv("TOUCHHLE_DS_SAFE_INSETS", DisplayFrameGeometry.formatInsets(insets[0], insets[1], insets[2], insets[3]));
+        if (drawable != null) {
+            int[] points = DisplayFrameGeometry.guestPoints(drawable[0], drawable[1]);
+            int scale = Math.max(1, Math.min(8, getIntent().getIntExtra("scale_hack",
+                    LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3))));
+            int[] internal = DisplayFrameGeometry.internalPixels(points, scale);
+            int[] safe = DisplayFrameGeometry.safeRect(drawable[0], drawable[1],
+                    insets[0], insets[1], insets[2], insets[3]);
+            Log.i(TAG, "[DSdisplay] fullframe=" + fullFrame
+                    + " drawable=" + drawable[0] + "x" + drawable[1]
+                    + " guest=" + (points == null ? "original" : points[0] + "x" + points[1])
+                    + " internal=" + internal[0] + "x" + internal[1]
+                    + " scale=" + scale
+                    + " safe=" + safe[2] + "x" + safe[3] + "+" + safe[0] + "+" + safe[1]
+                    + " insets=" + DisplayFrameGeometry.formatInsets(insets[0], insets[1], insets[2], insets[3])
+                    + " narrow=" + DisplayFrameGeometry.isNarrow(drawable[0], drawable[1]));
+        }
+    }
+
+    /**
+     * Place host-drawn controls (chapter/tutorial/objective/subtitle panels, the
+     * FPS readout and the rotation confirmation) inside the reported safe area.
+     * The guest's own rendered background is never inset.
+     */
+    private void applySafeArea(int left, int top, int right, int bottom) {
+        safeInsets = new int[]{left, top, right, bottom};
+        if (chapterOverlay != null) {
+            chapterOverlay.setSafeInsets(left, top, right, bottom);
+        }
+        if (fpsOverlay != null && fpsOverlay.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams params = (RelativeLayout.LayoutParams) fpsOverlay.getLayoutParams();
+            params.topMargin = dp(14) + top;
+            params.rightMargin = dp(16) + right;
+            fpsOverlay.setLayoutParams(params);
+        }
+        if (rotateScreenButton != null
+                && rotateScreenButton.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams params =
+                    (RelativeLayout.LayoutParams) rotateScreenButton.getLayoutParams();
+            params.topMargin = dp(20) + top;
+            params.rightMargin = dp(20) + right;
+            rotateScreenButton.setLayoutParams(params);
+        }
+    }
+
+    private void installRotationConfirmation() {        rotateScreenButton = new Button(this);
         rotateScreenButton.setText("↻");
         rotateScreenButton.setTextSize(24f);
         rotateScreenButton.setContentDescription("确认翻转横屏 / Confirm screen rotation");
@@ -528,6 +687,11 @@ public class MainActivity extends SDLActivity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         decor.requestApplyInsets();
+        // Re-read the live safe area after every immersive-mode pass: rotation
+        // between the two landscape sides moves the cutout, and API 30+ reports
+        // a foldable hinge here too.
+        int[] insets = liveSafeInsets();
+        applySafeArea(insets[0], insets[1], insets[2], insets[3]);
     }
     private static final String BUNDLED_IPA_ASSET = "touchHLE_bundled/DeadSpace.ipa";
     private static final String BUNDLED_IPA_ID_ASSET = "touchHLE_bundled/bundle.id";
@@ -621,6 +785,9 @@ public class MainActivity extends SDLActivity {
                         fsr3GpuDepth, fsr3Async, fsr3DirectOutput, fsr3DiagReadback,
                         fsr3Trace, fsr3Force,
                         fsr3FgSynthetic, fsr3FgProbe, bundledTextureDir);
+                // Must run before the native thread starts so the very first
+                // guest frame already uses the measured drawable.
+                configureDisplayFrame();
 
                 List<String> args = new ArrayList<>();
                 // The selected HD language also controls the guest locale. This

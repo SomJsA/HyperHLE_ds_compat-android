@@ -476,6 +476,11 @@ impl Environment {
                     super::VERSION
                 )
             };
+            // R7 automatic full-frame: validate the switch, the exact bundle and
+            // the measured drawable, then publish the guest frame before the
+            // window exists so `screen_size()`/`viewport()` and `UIScreen.bounds`
+            // agree from the first frame. Falls back to the original 3:2 frame.
+            crate::ds_full_frame::prepare(&bundle, &mut options);
             Some(Box::new(window::Window::new(
                 &window_title,
                 icon.ok(),
@@ -1519,6 +1524,7 @@ impl Environment {
         crate::ds_game_clock::prime(&mut self);
         crate::ds_shader_opening_fog::prime(&mut self);
         crate::ds_shader_projection::prime(&mut self);
+        crate::ds_full_frame::prime(&mut self);
         #[cfg(target_os = "android")]
         crate::ds_skin_math::prime(&mut self);
         #[cfg(target_os = "android")]
@@ -1778,6 +1784,7 @@ impl Environment {
                 || crate::ds_skin_math::handle_breakpoint(self)
                 || crate::ds_game_clock::handle_breakpoint(self)
                 || crate::ds_shader_projection::handle_breakpoint(self)
+                || crate::ds_full_frame::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self))
         {
             return;

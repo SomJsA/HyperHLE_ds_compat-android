@@ -33,6 +33,7 @@ pub struct State {
     pub(crate) ds_game_clock: crate::ds_game_clock::State,
     pub(crate) ds_shader_opening_fog: crate::ds_shader_opening_fog::State,
     pub(crate) ds_shader_projection: crate::ds_shader_projection::State,
+    pub(crate) ds_full_frame: crate::ds_full_frame::State,
     #[cfg(target_os = "android")]
     pub(crate) ds_skin_math: crate::ds_skin_math::State,
     #[cfg(target_os = "android")]

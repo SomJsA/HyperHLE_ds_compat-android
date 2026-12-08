@@ -4452,28 +4452,82 @@ impl Window {
         // Optional edge-to-edge presentation for phones whose physical screen
         // is much wider than the game's original 3:2 iPhone panel. Keeping the
         // original aspect is the default; stretching is explicit because it
-        // changes the intended composition.
+        // changes the intended composition. R7 full-frame never uses it: it
+        // changes the guest frame instead, so the result is neither stretched
+        // nor cropped.
         if std::env::var("TOUCHHLE_DS_VIEWPORT_STRETCH").as_deref() == Ok("1") {
             log_once!("[DSviewport] stretching full 3:2 guest frame to the physical window");
             return (0, 0, screen_width, screen_height);
         }
 
-        let app_aspect = app_width as f32 / app_height as f32;
-        let screen_aspect = screen_width as f32 / screen_height as f32;
-        let (scaled_width, scaled_height) = if app_aspect < screen_aspect {
-            (
-                (screen_height as f32 * app_aspect).round() as u32,
-                screen_height,
-            )
-        } else {
-            (
-                screen_width,
-                (screen_width as f32 / app_aspect).round() as u32,
-            )
-        };
-        let x = (screen_width - scaled_width) / 2;
-        let y = (screen_height - scaled_height) / 2;
-        (x, y, scaled_width, scaled_height)
+        let viewport =
+            crate::ds_display_frame::fit_viewport(app_width, app_height, screen_width, screen_height);
+        self.log_display_frame(app_width, app_height, screen_width, screen_height, viewport);
+        viewport
+    }
+
+    /// Record the real presentation geometry once per drawable shape.
+    ///
+    /// The recorded values are the ones actually used for this frame, so a
+    /// rotation, an SDL surface rebuild or a split-view resize produces a new
+    /// line instead of silently reusing a stale viewport. `fullframe` says
+    /// whether the guest frame came from the measured drawable
+    /// (`src/ds_full_frame.rs`) or from the original 3:2 device panel.
+    fn log_display_frame(
+        &self,
+        app_width: u32,
+        app_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+        viewport: (u32, u32, u32, u32),
+    ) {
+        static LAST: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(u64::MAX);
+        let key = ((screen_width as u64) << 32) | screen_height as u64;
+        if LAST.swap(key, std::sync::atomic::Ordering::Relaxed) == key {
+            return;
+        }
+        let (x, y, width, height) = viewport;
+        let bars = screen_width.saturating_sub(width) > 1 || screen_height.saturating_sub(height) > 1;
+        log!(
+            "[DSviewport] drawable={}x{} guest_frame={}x{} viewport={}x{}+{}+{} rotation={:?} \
+             fullframe={} application_bars={}",
+            screen_width,
+            screen_height,
+            app_width,
+            app_height,
+            width,
+            height,
+            x,
+            y,
+            self.device_orientation,
+            crate::ds_full_frame::guest_frame().is_some(),
+            if bars { "yes" } else { "no" }
+        );
+        if bars {
+            // Not a failure by itself: an SDL surface that came back with a
+            // different shape than the guest frame can only be fitted without
+            // distortion. It must never be stretched or cropped instead.
+            log!(
+                "[DSviewport] the guest frame and the drawable disagree on aspect; \
+                 fitting uniformly (no stretch, no crop). Host-drawn controls follow \
+                 the live safe area."
+            );
+        }
+        let insets = crate::ds_full_frame::insets();
+        crate::ds_startup_report::display_frame(
+            (screen_width, screen_height),
+            crate::ds_full_frame::guest_frame().unwrap_or((app_width, app_height)),
+            viewport,
+            match self.device_orientation {
+                DeviceOrientation::Portrait => "portrait",
+                DeviceOrientation::PortraitUpsideDown => "portrait-upside-down",
+                DeviceOrientation::LandscapeLeft => "landscape-left",
+                DeviceOrientation::LandscapeRight => "landscape-right",
+            },
+            crate::ds_full_frame::guest_frame().is_some(),
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
     }
 
     /// Special offset to add to y co-ordinates, only when drawing to screen.
