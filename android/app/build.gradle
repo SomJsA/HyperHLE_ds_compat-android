@@ -22,6 +22,10 @@ def touchHleBundledTextures = (project.findProperty('touchHleBundledTextures') ?
 def touchHleTextureScale = (project.findProperty('touchHleTextureScale') ?: '0').toString().toInteger()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
 def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261116-r5.1').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '3').toString().toInteger()
+if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
+    throw new GradleException('Invalid Android version code')
+}
 if (touchHleReleaseTag && !(touchHleReleaseTag ==~ /[A-Za-z0-9.-]{1,40}/)) {
     throw new GradleException('Invalid release tag')
 }
@@ -104,7 +108,7 @@ android {
                 icon: join('@drawable/icon', '_', branding.toLowerCase())
         ]
         buildConfigField 'int', 'APP_ICON', join('R.drawable.icon', '_', branding.toLowerCase())
-        versionCode 3
+        versionCode touchHleVersionCode
         versionName join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
 
         minSdkVersion 21 // first version with AArch64
