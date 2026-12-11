@@ -44,6 +44,8 @@ This repository is an **unofficial fork** of
 itself an independent fork of [touchHLE](https://github.com/touchHLE/touchHLE).
 It carries **Dead Space 1.3.34 compatibility work** on top of that base.
 
+[项目下载与反馈 / Project downloads and issue reporting](https://github.com/SomJsA/DeadSpaceMobile-Restored).
+
 - **Not affiliated with or endorsed by** the touchHLE project, the HyperHLE
   project, or Electronic Arts.
 - **"Dead Space" is a trademark of Electronic Arts** and is used here only
