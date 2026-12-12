@@ -1196,6 +1196,9 @@ public class LauncherActivity extends Activity {
             capText = L("帧率上限：70 FPS");
         } else if (fpsCap == 60) {
             capText = L("帧率上限：60 FPS");
+        } else if (fpsCap > 0) {
+            // The portable configuration accepts custom limits as well.
+            capText = LauncherLanguage.text("帧率上限：" + fpsCap + " FPS", "FPS limit: " + fpsCap + " FPS");
         } else {
             capText = L("帧率上限：不限制（推荐）");
         }

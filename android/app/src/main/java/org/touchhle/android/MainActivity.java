@@ -88,6 +88,13 @@ public class MainActivity extends SDLActivity {
         pendingGamepadPauseKey = KeyEvent.KEYCODE_UNKNOWN;
     }
     private boolean activityResumed;
+    private GameRefreshRate gameRefreshRate;
+
+    private void updateRefreshHint() {
+        if (gameRefreshRate != null) {
+            gameRefreshRate.setActive(activityResumed && hasWindowFocus() && !manualPause && !isFinishing());
+        }
+    }
     private ChapterOverlayView chapterOverlay;
     private SaveNodeMonitor saveNodeMonitor;
     private final Runnable fpsUpdateRunnable = this::updateFpsOverlay;
@@ -117,6 +124,10 @@ public class MainActivity extends SDLActivity {
                 getIntent().getStringExtra(GamepadBindings.KEY))[7];
         super.onCreate(savedInstanceState);
         lockCurrentLandscapeSide();
+        int cap = getIntent().getIntExtra("fps_cap", 0);
+        if (mSurface != null && GameRefreshPolicy.eligible(cap)) {
+            gameRefreshRate = new GameRefreshRate(this, mSurface, cap);
+        }
         showFps = getIntent().getBooleanExtra("show_fps", true);
         logStats = getIntent().getBooleanExtra("stats_log", false);
         applyImmersiveMode();
@@ -149,6 +160,7 @@ public class MainActivity extends SDLActivity {
         super.onResume();
         if (orientationListener != null) orientationListener.enable();
         activityResumed=true;
+        updateRefreshHint();
         if (chapterOverlay != null) { chapterOverlay.setRunning(!manualPause); }
         if (manualPause) {
             pauseNativeThread();
@@ -162,6 +174,7 @@ public class MainActivity extends SDLActivity {
     @Override
     protected void onPause() {
         activityResumed=false;
+        updateRefreshHint();
         clearPendingGamepadPause();
         rotationObservation++;
         stableLandscapeSide = -1;
@@ -175,6 +188,10 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (gameRefreshRate != null) {
+            gameRefreshRate.close();
+            gameRefreshRate = null;
+        }
         if (orientationListener != null) orientationListener.disable();
         stopFpsUpdates();
         if (pauseDialog != null) {
@@ -484,6 +501,7 @@ public class MainActivity extends SDLActivity {
         if (!manualPause) {
             nativePrepareCaptionMenu();
             manualPause = true;
+            updateRefreshHint();
             if (chapterOverlay != null) { chapterOverlay.setRunning(false); }
             pauseNativeThread();
         }
@@ -493,6 +511,7 @@ public class MainActivity extends SDLActivity {
         if (manualPause) {
             nativeResumeCaptionMenu();
             manualPause = false;
+            updateRefreshHint();
             if (chapterOverlay != null) { chapterOverlay.setRunning(true); }
             resumeNativeThread();
         }
@@ -629,6 +648,7 @@ public class MainActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        updateRefreshHint();
         if (hasFocus) {
             scheduleImmersiveMode();
         }
