@@ -30,6 +30,8 @@ pub struct State {
     pub(crate) ds_font_roles: crate::ds_font_roles::State,
     #[cfg(target_os = "android")]
     pub(crate) ds_chapter: crate::ds_chapter_overlay::State,
+    #[cfg(target_os = "android")]
+    pub(crate) ds_chapter_page: Option<crate::ds_chapter_paging::Page>,
     pub(crate) ds_game_clock: crate::ds_game_clock::State,
     pub(crate) ds_shader_opening_fog: crate::ds_shader_opening_fog::State,
     pub(crate) ds_shader_projection: crate::ds_shader_projection::State,

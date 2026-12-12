@@ -1133,6 +1133,9 @@ public class MainActivity extends SDLActivity {
         setEnv("TOUCHHLE_DS_SHADOW_BOOST", String.format(Locale.US, "%.2f", shadowBoostPercent / 100.0));
         Log.i(TAG, "Deprecated shadow visibility experiment: " + shadowBoostPercent + "%");
         applyDiagnosticEnvOverrides(getIntent().getStringExtra("diagnostic_env"));
+        // The native settings.sb read view and --preferred-languages must
+        // match the snapshot even when every HD component is disabled.
+        setEnv("TOUCHHLE_DS_PLAY_LANGUAGE", HdTextLanguage.nativeLocale());
 
         if (dumpFrames) {
             File frames = new File(diagnostics, "frames");

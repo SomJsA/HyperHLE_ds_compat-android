@@ -62,7 +62,7 @@ fn mount_enabled(bundle: &mut FsNode, bundle_id: &str, enabled: bool) -> bool {
             let mut bytes = Vec::new();
             file.open().read_to_end(&mut bytes).map(|_| bytes)
         }
-        FileLocation::EmbeddedFile(file) => Ok(file.0.to_vec()),
+        FileLocation::EmbeddedFile(file) => Ok(file.as_ref().to_vec()),
         FileLocation::ResourceFilePath(_) => return false,
     };
     let source = match source {
@@ -83,7 +83,7 @@ fn mount_enabled(bundle: &mut FsNode, bundle_id: &str, enabled: bool) -> bool {
         log!("[DSresource-overlay] unsupported source_sha256={source_hash}; keeping original {MEMBER}");
         return false;
     }
-    *location = FileLocation::EmbeddedFile(EmbeddedFile(PATCH));
+    *location = FileLocation::EmbeddedFile(EmbeddedFile::Static(PATCH));
     log!("[DSresource-overlay] mounted {MEMBER} bytes={} source_sha256={source_hash} patch_sha256={patch_hash}; selected IPA unchanged", PATCH.len());
     true
 }
@@ -104,7 +104,7 @@ fn mount_subtitles(bundle:&mut FsNode,bundle_id:&str,enabled:bool)->bool {
     let bytes=match location {
         FileLocation::Path(path)=>std::fs::read(path),
         FileLocation::IpaFileRef(file)=>{let mut data=Vec::new();file.open().read_to_end(&mut data).map(|_|data)},
-        FileLocation::EmbeddedFile(file)=>Ok(file.0.to_vec()),
+        FileLocation::EmbeddedFile(file)=>Ok(file.as_ref().to_vec()),
         FileLocation::ResourceFilePath(_)=>return false,
     };
     let Ok(bytes)=bytes else {return false;};
@@ -113,7 +113,7 @@ fn mount_subtitles(bundle:&mut FsNode,bundle_id:&str,enabled:bool)->bool {
         log!("[DSsubtitle-bank] unsupported source_sha256={source}; original table retained");
         return false;
     }
-    *location=FileLocation::EmbeddedFile(EmbeddedFile(SUBTITLE_PATCH));
+    *location=FileLocation::EmbeddedFile(EmbeddedFile::Static(SUBTITLE_PATCH));
     log!("[DSsubtitle-bank] mounted read-only bytes={} source_sha256={} patch_sha256={}; selected IPA unchanged",SUBTITLE_PATCH.len(),source,patch);
     true
 }
@@ -136,7 +136,7 @@ mod tests {
                             FsNode::dir().with_child(
                                 "deadspace_iphone.bin",
                                 FsNode::File {
-                                    location: FileLocation::EmbeddedFile(EmbeddedFile(bytes)),
+                                    location: FileLocation::EmbeddedFile(EmbeddedFile::Static(bytes)),
                                     writeable: false,
                                 },
                             ),
@@ -146,7 +146,7 @@ mod tests {
                             FsNode::dir().with_child(
                                 "deadspace_iphone.bin",
                                 FsNode::File {
-                                    location: FileLocation::EmbeddedFile(EmbeddedFile(
+                                    location: FileLocation::EmbeddedFile(EmbeddedFile::Static(
                                         b"other language",
                                     )),
                                     writeable: false,
@@ -158,7 +158,7 @@ mod tests {
             .with_child(
                 "untouched",
                 FsNode::File {
-                    location: FileLocation::EmbeddedFile(EmbeddedFile(b"untouched")),
+                    location: FileLocation::EmbeddedFile(EmbeddedFile::Static(b"untouched")),
                     writeable: false,
                 },
             )
@@ -305,7 +305,7 @@ mod tests {
         fn make(bytes:&'static [u8],writeable:bool)->FsNode {
             FsNode::dir().with_child("published",FsNode::dir().with_child("data",
                 FsNode::dir().with_child("subtitles.sb",FsNode::File {
-                    location:FileLocation::EmbeddedFile(EmbeddedFile(bytes)),writeable})))
+                    location:FileLocation::EmbeddedFile(EmbeddedFile::Static(bytes)),writeable})))
         }
         let mut known=make(SUBTITLE_PATCH,false);
         assert!(mount_subtitles(&mut known,BUNDLE_ID,true));

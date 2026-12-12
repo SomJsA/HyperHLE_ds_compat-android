@@ -40,6 +40,8 @@ mod ds_control_inbox;
 mod ds_texture_upload_sync;
 #[cfg(target_os = "android")]
 mod ds_chapter_overlay;
+#[cfg(target_os = "android")]
+mod ds_chapter_paging;
 mod ds_game_clock;
 mod ds_display_frame;
 mod ds_full_frame;
