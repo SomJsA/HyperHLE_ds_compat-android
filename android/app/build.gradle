@@ -109,7 +109,12 @@ android {
         ]
         buildConfigField 'int', 'APP_ICON', join('R.drawable.icon', '_', branding.toLowerCase())
         versionCode touchHleVersionCode
-        versionName join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
+        // Android Settings and the launcher footer share VERSION_NAME.
+        // RELEASE_TAG keeps the full GitHub tag for update checks.
+        def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*)$/)
+        versionName = releaseVersion.matches()
+                ? 'R' + releaseVersion.group(1)
+                : join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
 
         minSdkVersion 21 // first version with AArch64
         // Keep the runtime contract as old as practical. compileSdk stays at
