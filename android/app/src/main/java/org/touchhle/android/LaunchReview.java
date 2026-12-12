@@ -84,7 +84,7 @@ final class LaunchReview {
         body.addView(explanation);
         CheckBox text=new CheckBox(activity);text.setText(t("高清文字组件（章节 / 任务 / 字幕）"));
         text.setChecked(preferences.getBoolean("overlay_enabled",true));body.addView(text);
-        TextView languageLabel=new TextView(activity);languageLabel.setText(t("高清语言"));body.addView(languageLabel);
+        TextView languageLabel=new TextView(activity);languageLabel.setText(t("游戏与高清文字语言"));body.addView(languageLabel);
         Spinner language=new Spinner(activity);
         language.setAdapter(new ArrayAdapter<String>(activity,android.R.layout.simple_spinner_dropdown_item,
                 HdTextLanguage.labels(activity)));
@@ -119,7 +119,7 @@ final class LaunchReview {
             public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         TextView languages=new TextView(activity);languages.setPadding(0,pad,0,0);
-        languages.setText(t("可选中文、English、法语、德语、意大利语、韩语和西班牙语；日语原包只有占位文本，使用 English 回退。启动时同步原生语言；关闭高清文字组件仍保留选择。"));
+        languages.setText(t("自动模式优先使用手动选择的启动器语言，否则跟随系统。游戏菜单和高清文字使用同一语言。关闭高清文字后，游戏菜单仍保留所选语言。日语及其他未支持的语言使用英语。"));
         body.addView(languages);
         ScrollView scroll=new ScrollView(activity);scroll.addView(body);
         new AlertDialog.Builder(activity).setTitle(t("首次启动 · 画面设置复核")).setView(scroll)

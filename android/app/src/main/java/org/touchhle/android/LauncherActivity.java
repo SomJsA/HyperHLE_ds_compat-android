@@ -169,6 +169,7 @@ public class LauncherActivity extends Activity {
     private String qualityPreset;
     private boolean advancedExpanded;
     private boolean applyingPreset;
+    private java.util.Locale displayedSystemLocale;
     private boolean showFps;
     private boolean debugLogs;
     private boolean dumpFrames;
@@ -436,6 +437,7 @@ public class LauncherActivity extends Activity {
     private static String L(String value) { return LauncherLanguage.text(value); }
 
     private View buildUi() {
+        displayedSystemLocale = LauncherLanguage.deviceLocale();
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(COLOR_BG);
@@ -574,7 +576,7 @@ public class LauncherActivity extends Activity {
                 prefs.getBoolean("overlay_enabled", true));
         overlayToggle.setOnCheckedChangeListener((button, checked) -> {prefs.edit().putBoolean("overlay_enabled", checked).apply();saveCurrentSettings();});
 
-        TextView hdLanguageLabel=text(L("高清语言"),13,COLOR_TEXT,true);
+        TextView hdLanguageLabel=text(L("游戏与高清文字语言"),13,COLOR_TEXT,true);
         hdLanguageLabel.setPadding(0,dp(8),0,dp(2));qualityBlock.addView(hdLanguageLabel);
         Spinner hdLanguagePicker=new Spinner(this);
         ArrayAdapter<String> hdLanguages=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
@@ -582,11 +584,14 @@ public class LauncherActivity extends Activity {
         hdLanguages.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         hdLanguagePicker.setAdapter(hdLanguages);
         hdLanguagePicker.setSelection(HdTextLanguage.index(this));
-        hdLanguagePicker.setContentDescription(L("高清语言"));
+        hdLanguagePicker.setContentDescription(L("游戏与高清文字语言"));
         hdLanguagePicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
-                String value=HdTextLanguage.codeAt(position);
-                if(!value.equals(HdTextLanguage.get(LauncherActivity.this))){HdTextLanguage.set(LauncherActivity.this,value);saveCurrentSettings();}
+                // Compare picker choices, not resolved values (Auto can also mean English).
+                if (position != HdTextLanguage.index(LauncherActivity.this)) {
+                    HdTextLanguage.set(LauncherActivity.this, HdTextLanguage.codeAt(position));
+                    saveCurrentSettings();
+                }
             }
             public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });
@@ -1069,12 +1074,20 @@ public class LauncherActivity extends Activity {
         LinearLayout languageRow = new LinearLayout(this);
         languageRow.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         languageRow.setPadding(dp(28), dp(4), dp(28), 0);
-        Button language = button(LauncherLanguage.english() ? "中文" : "English", false);
+        Button language = button("中文 / English", false);
         language.setContentDescription("中文 / English");
         language.setOnClickListener(view -> {
-            saveCurrentSettings();
-            LauncherLanguage.toggle(this);
-            setContentView(buildUi());
+            AndroidLanguage[] choices = {AndroidLanguage.AUTO, AndroidLanguage.ZH, AndroidLanguage.EN};
+            String[] names = {L("跟随系统"), "中文", "English"};
+            int selected = java.util.Arrays.asList(choices).indexOf(LauncherLanguage.choice(this));
+            new AlertDialog.Builder(this).setTitle(L("启动器语言"))
+                    .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                        dialog.dismiss();
+                        saveCurrentSettings();
+                        LauncherLanguage.set(this, choices[which]);
+                        HdTextLanguage.initialize(this);
+                        setContentView(buildUi());
+                    }).setNegativeButton(L("取消"), null).show();
         });
         languageRow.addView(language, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)));
@@ -1776,12 +1789,6 @@ public class LauncherActivity extends Activity {
             Toast.makeText(this, L("正在切换存档，请完成后再启动游戏。"), Toast.LENGTH_LONG).show();
             return;
         }
-        try { RuntimeStorage.syncNativeLanguage(dataBase,HdTextLanguage.nativeLocale(HdTextLanguage.get(this))); }
-        catch (IOException error) {
-            new AlertDialog.Builder(this).setTitle(L("语言设置未同步")).setMessage(error.getMessage())
-                    .setPositiveButton(L("确定"), null).show();
-            return;
-        }
         prefs.edit()
                 .putBoolean(KEY_FPS, showFps)
                 .putBoolean(KEY_LOGS, debugLogs)
@@ -1922,9 +1929,24 @@ public class LauncherActivity extends Activity {
         } catch (Exception error) { saveNodeStatus.setText(state + L(" · 状态更新中")); }
     }
 
+    private void refreshSystemLanguage() {
+        // The manifest handles locale changes without recreating the Activity.
+        if (displayedSystemLocale == null || displayedSystemLocale.equals(LauncherLanguage.deviceLocale())) return;
+        LauncherLanguage.initialize(this);
+        HdTextLanguage.initialize(this);
+        setContentView(buildUi());
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        refreshSystemLanguage();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        refreshSystemLanguage();
         refreshSaveNodeStatus();
         if (saveNodeStatus != null) saveNodeStatus.postDelayed(this::refreshSaveNodeStatus, 3500);
     }
