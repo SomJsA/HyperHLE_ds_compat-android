@@ -12,7 +12,8 @@ final class ChapterTypography {
     private final Paint cn = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint en = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final String[] chinese = new String[12], english = new String[12];
-    private final String[] a=new String[12],b=new String[12],numbers=new String[12];
+    private final ChapterTitleRun[] a = new ChapterTitleRun[12], b = new ChapterTitleRun[12];
+    private final String[] numbers = new String[12];
     private final boolean englishOnly;
     private long measuredRevision=Long.MIN_VALUE;
     private float measuredWidth=-1,measuredMax=-1,cs,es;
@@ -23,33 +24,42 @@ final class ChapterTypography {
         en.setTypeface(RoleFonts.get(context).title);
         for (int n=1;n<=12;n++) {
             String id=String.format(java.util.Locale.ROOT,"CHAPTER_%02d_GAME_TITLE",n);
-            chinese[n-1]=OverlayTexts.value(id,false);english[n-1]=OverlayTexts.selected(id);
+            chinese[n-1]=OverlayTexts.value(id,false);english[n-1]=OverlayTexts.value(id,true);
             numbers[n-1]=Integer.toString(n);
         }
     }
-    private static float measure(Paint p,String text,float size) {
-        RoleFonts.setTextHeight(p,size);p.setFakeBoldText(false);
-        int first=text.offsetByCodePoints(0,Math.min(1,text.codePointCount(0,text.length())));
-        float tail=p.measureText(text,first,text.length());
-        p.setFakeBoldText(true);float head=p.measureText(text,0,first);p.setFakeBoldText(false);
-        return head+tail+Math.max(0,text.codePointCount(0,text.length())-1)*size*TRACKING_EM+Math.max(1,size*.025f);
+    private static float measure(Paint p, ChapterTitleRun run, float size) {
+        RoleFonts.setTextHeight(p, size);
+        float width = 0;
+        for (int i = 0; i < run.size(); i++) {
+            p.setFakeBoldText(run.highlight(i));
+            width += p.measureText(run.text, run.start(i), run.end(i));
+        }
+        p.setFakeBoldText(false);
+        return width + Math.max(0, run.size() - 1) * size * TRACKING_EM + Math.max(1, size * .025f);
     }
-    private static float fit(Paint p,String[] titles,float width,float max) {
+    private static float fit(Paint p,ChapterTitleRun[] titles,float width,float max) {
         float lo=1,hi=Math.max(1,max);
         for(int i=0;i<18;i++) {float mid=(lo+hi)*.5f;boolean ok=true;
-            for(String title:titles) if(measure(p,title,mid)>width){ok=false;break;}
+            for(ChapterTitleRun title:titles) if(measure(p,title,mid)>width){ok=false;break;}
             if(ok){lo=mid;}else{hi=mid;}
         }return lo;
     }
-    private static void line(Canvas c,Paint p,String text,float size,float width,float top,float opacity,boolean highlight) {
-        if(text.isEmpty())return;
-        float measured=measure(p,text,size),x=(width-measured)*.5f;
-        RoleFonts.setTextHeight(p,size);float baseline=top-p.ascent();p.setAlpha(Math.round(opacity*255));
-        for(int i=0,n=0;i<text.length();n++){
-            int next=text.offsetByCodePoints(i,1);boolean first=highlight&&n==0;
-            p.setFakeBoldText(first);p.setColor(first?Color.rgb(235,42,48):Color.WHITE);p.setAlpha(Math.round(opacity*255));
-            c.drawText(text,i,next,x,baseline,p);x+=p.measureText(text,i,next)+size*TRACKING_EM;i=next;
-        }p.setFakeBoldText(false);
+    private static void line(Canvas canvas, Paint paint, ChapterTitleRun run, float size,
+                             float width, float top, float opacity) {
+        if (run.size() == 0) return;
+        float x = (width - measure(paint, run, size)) * .5f;
+        float baseline = top - paint.ascent();
+        for (int i = 0; i < run.size(); i++) {
+            boolean initial = run.highlight(i);
+            paint.setFakeBoldText(initial);
+            paint.setColor(initial ? Color.rgb(235, 42, 48) : Color.WHITE);
+            paint.setAlpha(Math.round(opacity * 255));
+            int start = run.start(i), end = run.end(i);
+            canvas.drawText(run.text, start, end, x, baseline, paint);
+            x += paint.measureText(run.text, start, end) + size * TRACKING_EM;
+        }
+        paint.setFakeBoldText(false);
     }
     // One identity per native playback, retained across per-frame Layer objects.
     // A fresh Layer as the clock key restarted the 220 ms text gate every draw.
@@ -63,7 +73,12 @@ final class ChapterTypography {
         float pad=Math.max(2,width*.018f),label=Math.max(16,max*.189f),gap=max*.035f;
         float room=Math.max(2,max-pad*2-label-(englishOnly?gap:gap*2));
         if(measuredRevision!=OverlayStyle.revision()||measuredWidth!=width||measuredMax!=max){
-            for(int i=0;i<12;i++){String key=String.format(java.util.Locale.ROOT,"CHAPTER_%02d_GAME_TITLE",i+1);a[i]=englishOnly?OverlayTexts.styled(key):OverlayStyle.text(key,chinese[i],false);b[i]=englishOnly?"":OverlayStyle.text(key,english[i],true);}
+            for (int i = 0; i < 12; i++) {
+                String key = String.format(java.util.Locale.ROOT, "CHAPTER_%02d_GAME_TITLE", i + 1);
+                a[i] = new ChapterTitleRun(englishOnly ? OverlayTexts.styled(key)
+                        : OverlayStyle.text(key, chinese[i], false));
+                if (!englishOnly) b[i] = new ChapterTitleRun(OverlayStyle.text(key, english[i], true));
+            }
             cs=fit(cn,a,width-pad*2,englishOnly?room*.90f:room*.57f);es=englishOnly?0:fit(en,b,width-pad*2,room*.43f);
             measuredRevision=OverlayStyle.revision();measuredWidth=width;measuredMax=max;
         }
@@ -89,8 +104,8 @@ final class ChapterTypography {
             canvas.drawText("第",hx,pad+label*.15f-cn.ascent(),cn);
             canvas.drawText("章",hx+lw+gapX+nw+gapX,pad+label*.15f-cn.ascent(),cn);
         }
-        line(canvas,cn,a[chapter-1],cs,width,pad+label+gap,opacity,true);
-        if (!englishOnly) line(canvas,en,b[chapter-1],es,width,pad+label+gap*2+cs,opacity,true);
+        line(canvas,cn,a[chapter-1],cs,width,pad+label+gap,opacity);
+        if (!englishOnly) line(canvas,en,b[chapter-1],es,width,pad+label+gap*2+cs,opacity);
         canvas.restore();
     }
 }
