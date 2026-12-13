@@ -12,6 +12,17 @@ fn rerun_if_changed(path: &Path) {
 
 pub fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    // Gradle packages the Android launcher and native engine together.
+    // Use the same release label even when git describe finds an older tag.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rerun-if-env-changed=TOUCHHLE_ANDROID_VERSION_NAME");
+        if let Ok(name) = std::env::var("TOUCHHLE_ANDROID_VERSION_NAME") {
+            if !name.trim().is_empty() {
+                std::fs::write(out_dir.join("version.txt"), name).unwrap();
+                return;
+            }
+        }
+    }
     let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = package_root.join("../..");
 

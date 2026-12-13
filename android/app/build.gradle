@@ -21,8 +21,8 @@ def touchHleScaleHack = (project.findProperty('touchHleScaleHack') ?: '2').toStr
 def touchHleBundledTextures = (project.findProperty('touchHleBundledTextures') ?: 'false').toBoolean()
 def touchHleTextureScale = (project.findProperty('touchHleTextureScale') ?: '0').toString().toInteger()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
-def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261116-r5.1').toString()
-def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '3').toString().toInteger()
+def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261213-r7.2').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '6').toString().toInteger()
 if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
     throw new GradleException('Invalid Android version code')
 }
@@ -109,7 +109,12 @@ android {
         ]
         buildConfigField 'int', 'APP_ICON', join('R.drawable.icon', '_', branding.toLowerCase())
         versionCode touchHleVersionCode
-        versionName join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
+        // Android Settings and the launcher footer share VERSION_NAME.
+        // RELEASE_TAG keeps the full GitHub tag for update checks.
+        def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*)$/)
+        versionName = releaseVersion.matches()
+                ? 'R' + releaseVersion.group(1)
+                : join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
 
         minSdkVersion 21 // first version with AArch64
         // Keep the runtime contract as old as practical. compileSdk stays at
@@ -126,9 +131,19 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+    signingConfigs {
+        // Preserve the existing R7 certificate so installed builds can update.
+        // Only release packaging opts into all three signature schemes.
+        compatibleRelease {
+            initWith signingConfigs.debug
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.compatibleRelease
             minifyEnabled false
             debuggable true // allow use of ADB to manage files, etc
         }
@@ -177,7 +192,11 @@ cargoNdk {
     targets = [touchHleCargoTarget]
     module = ".."
     librariesNames = ["libtouchHLE.so", "libSDL2.so", "libc++_shared.so"]
-    extraCargoEnv = ["ANDROID_NDK": android.ndkDirectory, "ANDROID_NDK_HOME": android.ndkDirectory]
+    extraCargoEnv = [
+            "ANDROID_NDK": android.ndkDirectory,
+            "ANDROID_NDK_HOME": android.ndkDirectory,
+            "TOUCHHLE_ANDROID_VERSION_NAME": android.defaultConfig.versionName
+    ]
     if (DefaultNativePlatform.host().operatingSystem.isWindows()) {
         def binPath = android.ndkDirectory.toPath().resolve("toolchains/llvm/prebuilt/windows-x86_64/bin")
         def clangPath = binPath.resolve("clang.exe")
