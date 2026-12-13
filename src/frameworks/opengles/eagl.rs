@@ -33,6 +33,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+/// This is called only from a guest EAGL present, after the quality pass.
+/// Never record a Core Animation-only swap or the Android diagnostic HUD.
+#[cfg(target_os = "android")]
+unsafe fn capture_game_viewport(gles: &mut dyn GLES, view: (u32, u32, u32, u32)) {
+    use crate::ds_mobile_frame_dump as dump;
+    if dump::remaining() <= 0 { return; }
+    let frame = crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+    dump::present(frame, view, |buf| {
+        let mut pack = 4;
+        gles.GetIntegerv(gles11::PACK_ALIGNMENT, &mut pack);
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, 1);
+        gles.ReadPixels(view.0 as _, view.1 as _, view.2 as _, view.3 as _,
+            gles11::RGBA, gles11::UNSIGNED_BYTE, buf.as_mut_ptr().cast());
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, pack);
+    });
+}
+
 // These are used by the EAGLDrawable protocol implemented by CAEAGLayer.
 // Since these have the ABI of constant symbols rather than literal constants,
 // the values shouldn't matter, and haven't been checked against real iPhone OS.
@@ -1776,6 +1793,8 @@ unsafe fn present_renderbuffer_es2(
     let processed=crate::gles::present::draw_present_processed_quad(
         gles,present_state,&m,source_size,viewport,Some((0,present_objects.texture)),false);
     if !processed { gles.DrawArrays(gles2::TRIANGLES,0,6); }
+    #[cfg(target_os = "android")]
+    capture_game_viewport(gles, viewport);
     crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
 
 
@@ -3156,6 +3175,8 @@ unsafe fn present_renderbuffer(env: &mut Environment, renderbuffer: GLuint, this
             Some((width as u32, height as u32)),
         );
     }
+    #[cfg(target_os = "android")]
+    capture_game_viewport(gles, viewport);
     crate::gles::ds_color_probe::capture(gles, "window", viewport.0 as i32, viewport.1 as i32, viewport.2 as i32, viewport.3 as i32);
     // DIAGNOSTIC: read the window back-buffer's centre pixel to check whether
     // the present quad actually produced visible content.

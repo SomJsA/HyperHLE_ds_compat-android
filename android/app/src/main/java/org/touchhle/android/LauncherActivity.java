@@ -966,7 +966,7 @@ public class LauncherActivity extends Activity {
         });
         dumpsToggle = addToggle(advancedContainer,
                 L("帧转储"),
-                L("每 600 帧写入一张 PPM，文件较大且会明显影响帧率。默认关闭。"),
+                L("点按右上角帧率框，连续抓取 32 帧到应用目录 diagnostics/frames，含帧号、时间和尺寸。每次启动最多 1 GiB，抓取会影响帧率。默认关闭。"),
                 dumpFrames);
         dumpsToggle.setOnCheckedChangeListener((button, checked) -> {
             dumpFrames = checked;

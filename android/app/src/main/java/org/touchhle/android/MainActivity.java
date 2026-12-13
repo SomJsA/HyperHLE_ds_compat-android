@@ -68,6 +68,8 @@ public class MainActivity extends SDLActivity {
 
     private final Runnable immersiveModeRunnable = this::applyImmersiveMode;
     private boolean showFps;
+    private boolean frameBurstEnabled;
+    private volatile File frameBurstDir;
     private boolean logStats;
     private int statsLogTick;
     private Handler fpsHandler;
@@ -128,7 +130,8 @@ public class MainActivity extends SDLActivity {
         if (mSurface != null && GameRefreshPolicy.eligible(cap)) {
             gameRefreshRate = new GameRefreshRate(this, mSurface, cap);
         }
-        showFps = getIntent().getBooleanExtra("show_fps", true);
+        frameBurstEnabled = getIntent().getBooleanExtra("dump_frames", false);
+        showFps = frameBurstEnabled || getIntent().getBooleanExtra("show_fps", true);
         logStats = getIntent().getBooleanExtra("stats_log", false);
         applyImmersiveMode();
         scheduleImmersiveMode();
@@ -1157,14 +1160,17 @@ public class MainActivity extends SDLActivity {
         // match the snapshot even when every HD component is disabled.
         setEnv("TOUCHHLE_DS_PLAY_LANGUAGE", HdTextLanguage.nativeLocale());
 
+        // Do not run the legacy periodic PPM dumper during a manual capture.
+        unsetEnv("TOUCHHLE_DS_DUMP_FRAMES");
+        unsetEnv("TOUCHHLE_DS_DUMP_FRAME_EVERY");
+        unsetEnv("TOUCHHLE_DS_FRAME_DUMP_DIR");
+        frameBurstDir = null;
         if (dumpFrames) {
             File frames = new File(diagnostics, "frames");
-            frames.mkdirs();
-            setEnv("TOUCHHLE_DS_DUMP_FRAMES", frames.getAbsolutePath());
-            setEnv("TOUCHHLE_DS_DUMP_FRAME_EVERY", "600");
-        } else {
-            unsetEnv("TOUCHHLE_DS_DUMP_FRAMES");
-            unsetEnv("TOUCHHLE_DS_DUMP_FRAME_EVERY");
+            if (frames.isDirectory() || frames.mkdirs()) {
+                setEnv("TOUCHHLE_DS_FRAME_DUMP_DIR", frames.getAbsolutePath());
+                frameBurstDir = frames;
+            }
         }
 
         try (FileOutputStream output = new FileOutputStream(
@@ -1252,7 +1258,11 @@ public class MainActivity extends SDLActivity {
         background.setCornerRadius(dp(8));
         background.setStroke(dp(1), Color.rgb(57, 167, 192));
         view.setBackground(background);
-        view.setClickable(false);
+        view.setClickable(frameBurstEnabled);
+        if (frameBurstEnabled) {
+            view.setContentDescription(LauncherLanguage.text("连续转储 32 帧", "Capture 32 frames"));
+            view.setOnClickListener(v -> requestFrameBurst());
+        }
         view.setFocusable(false);
         view.setElevation(dp(20));
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
@@ -1265,6 +1275,28 @@ public class MainActivity extends SDLActivity {
         mLayout.addView(view, params);
         view.bringToFront();
         fpsOverlay = view;
+    }
+
+    private void requestFrameBurst() {
+        File dir = frameBurstDir;
+        if (dir == null || mSurface == null || mSurface.getWidth() <= 0 || mSurface.getHeight() <= 0) {
+            Toast.makeText(this, LauncherLanguage.text("画面或转储目录未就绪", "Display or capture folder not ready"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long estimate = 32L * 4L * mSurface.getWidth() * mSurface.getHeight();
+        if (dir.getUsableSpace() < estimate + 128L * 1024 * 1024) {
+            Toast.makeText(this, LauncherLanguage.text("剩余空间不足，未开始转储", "Not enough free space to capture"),
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int left = nativeFrameBurst(true);
+        if (left < 0) {
+            Toast.makeText(this, LauncherLanguage.text("转储已停止，请检查存储空间并重启游戏",
+                    "Capture stopped. Check storage and restart the game."), Toast.LENGTH_SHORT).show();
+        } else {
+            Log.i(TAG, "[DSframeDump] remaining=" + left + " dir=" + dir.getAbsolutePath());
+        }
     }
 
     private void startFpsUpdates() {
@@ -1309,6 +1341,13 @@ public class MainActivity extends SDLActivity {
                 fpsOverlay.setText("FPS --" + "\n" + "waiting for renderer");
             }
         }
+        if (frameBurstEnabled && fpsOverlay != null) {
+            int left = frameBurstDir == null ? -1 : nativeFrameBurst(false);
+            String note = left < 0 ? LauncherLanguage.text("转储不可用", "Capture unavailable")
+                    : left == 0 ? LauncherLanguage.text("点按抓取 32 帧", "Tap for 32 frames")
+                    : LauncherLanguage.text("待抓取 ", "Frames left ") + left;
+            fpsOverlay.append("\n" + note);
+        }
         if (fpsHandler != null) {
             fpsHandler.postDelayed(fpsUpdateRunnable, 500);
         }
@@ -1320,6 +1359,7 @@ public class MainActivity extends SDLActivity {
 
     private static native void nativePrepareCaptionMenu();
     private static native void nativeResumeCaptionMenu();
+    private static native int nativeFrameBurst(boolean trigger);
     private static native long nativeGetFrameCounter();
     private static native long nativeGetFrameStats();
 

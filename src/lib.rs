@@ -79,6 +79,23 @@ mod paths;
 mod stack;
 mod window;
 
+#[cfg(target_os = "android")]
+mod ds_mobile_frame_dump;
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_touchhle_android_MainActivity_nativeFrameBurst(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    trigger: u8,
+) -> i32 {
+    if trigger != 0 {
+        ds_mobile_frame_dump::request()
+    } else {
+        ds_mobile_frame_dump::remaining()
+    }
+}
+
 /// JNI bridge used by the Android real-present FPS overlay.
 #[cfg(target_os = "android")]
 #[no_mangle]

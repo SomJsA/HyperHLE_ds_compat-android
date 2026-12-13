@@ -132,7 +132,7 @@
   "详细调试日志": "Verbose debug logs",
   "开启投影、雾、draw、纹理和 FPS 日志；会增加 CPU 与 logcat 负载。": "Logs projection, fog, drawing, textures and FPS. Increases CPU and logcat load.",
   "帧转储": "Frame dumps",
-  "每 600 帧写入一张 PPM，文件较大且会明显影响帧率。默认关闭。": "Writes one large PPM every 600 frames and can reduce FPS. Off by default.",
+  "点按右上角帧率框，连续抓取 32 帧到应用目录 diagnostics/frames，含帧号、时间和尺寸。每次启动最多 1 GiB，抓取会影响帧率。默认关闭。": "Tap the FPS panel at the top right to capture 32 frames with frame IDs, timing and dimensions in the app's diagnostics/frames folder. Up to 1 GiB per session. Capture slows the game. Off by default.",
   "兼容": "Compatibility",
   "PC 渲染兼容修复": "PC rendering compatibility fixes",
   "投影 z、深度 LEQUAL、no-fog、ScreenScale=2 和字体缩放。建议保持开启。": "Projection z, LEQUAL depth, no-fog, ScreenScale=2 and font scaling. Keep enabled.",
