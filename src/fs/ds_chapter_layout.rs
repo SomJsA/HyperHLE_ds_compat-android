@@ -10,6 +10,65 @@ const ORIGINAL_SHA: &str = "11a7e8d5f82071a0132baf0675fffcf113d0711c52fb0a45aa8e
 const DATA: std::ops::Range<usize> = 0x2a18..0x26944;
 const CHECKSUM: std::ops::Range<usize> = DATA.start - 4..DATA.start;
 
+// 1.3.34's front-end and pause Options screens each have two layouts.
+// Their header and footer already track the screen. The three pages inside
+// VSCROLLER use local, 480-point slots. Move only the parent, preserving the
+// clip's local origin and the same native coordinates for drawing and touches.
+const OPTIONS_PANES: [usize; 4] = [0x1d350, 0x1d454, 0x1dd28, 0x1de2c];
+
+fn options_pane(width: u32, height: u32) -> Option<[f32; 8]> {
+    if !(480..=8192).contains(&width) || !(320..=8192).contains(&height)
+        || (width, height) == (480, 320)
+    {
+        return None;
+    }
+    // Match the header's half-pixel rounding for odd canvas sizes.
+    let dx = (width - 480).div_ceil(2) as f32;
+    let dy = (height - 320).div_ceil(2) as f32;
+    Some([1. + dx, 55. + dy, 0., 0., 481. + dx, 241. + dy, 0., 0.])
+}
+
+fn center_options(bytes: &mut [u8], width: u32, height: u32) {
+    if let Some(rect) = options_pane(width, height) {
+        write_vertices(bytes, &OPTIONS_PANES.map(|offset| (offset, rect)));
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    #[test]
+    fn original_and_unsupported_canvases_remain_untouched() {
+        for (w, h) in [(480, 320), (375, 667), (0, 0), (960, 319), (u32::MAX, 720)] {
+            assert_eq!(options_pane(w, h), None);
+        }
+    }
+
+    #[test]
+    fn options_shift_as_one_parent_not_three_independent_pages() {
+        for (w, h, x, y) in [
+            (747, 320, 134., 0.), (569, 320, 45., 0.), (640, 360, 80., 20.),
+            (1138, 320, 329., 0.), (951, 669, 236., 175.),
+        ] {
+            let r = options_pane(w, h).unwrap();
+            assert_eq!((r[0], r[1]), (x + 1., y + 55.));
+            assert_eq!((r[4] - r[0], r[5] - r[1]), (480., 186.));
+        }
+    }
+
+    #[test]
+    fn no_edits_to_adjacent_local_clips_or_page_content() {
+        let mut bytes = vec![0xa5; DATA.end];
+        center_options(&mut bytes, 747, 320);
+        for &at in &OPTIONS_PANES {
+            assert_eq!(bytes[at..at + 4], 135f32.to_le_bytes());
+            bytes[at..at + 32].fill(0xa5);
+        }
+        assert!(bytes.iter().all(|&x| x == 0xa5));
+    }
+}
+
 fn write_chapter_page(bytes: &mut [u8], width: u32, page: Page) {
     let left = page.left as f32;
     let right = left + page.stride() as f32;
@@ -97,6 +156,7 @@ pub(crate) fn prime(env: &mut crate::Environment) {
         return;
     }
     write_chapter_page(&mut bytes, points.0, page);
+    center_options(&mut bytes, points.0, points.1);
     let hash = checksum(&bytes[DATA]);
     bytes[CHECKSUM].copy_from_slice(&hash.to_le_bytes());
     *location = FileLocation::EmbeddedFile(EmbeddedFile::Owned(bytes.into()));
