@@ -42,6 +42,20 @@ final class DisplayFrameGeometry {
 
     private DisplayFrameGeometry() {}
 
+    /** The native movement tutorial occupies the top fifth of the frame.
+     * Keep a readout that overlaps its column below that band. Use the
+     * parent coordinates of the view, including the actual cutout margins.
+     * Returning a translation avoids feeding layout changes back into SDL. */
+    static int fpsTranslation(int width, int height, int left, int top, int panelHeight,
+                              int insetBottom) {
+        if (width <= 0 || height <= 0 || panelHeight <= 0 || left >= width * .84f) {
+            return 0;
+        }
+        int belowTutorial = Math.round(height * .22f);
+        int lastTop = height - Math.max(0, insetBottom) - panelHeight;
+        return Math.max(0, Math.min(belowTutorial, lastTop) - top);
+    }
+
     /** Landscape order of a drawable, whatever orientation it was reported in. */
     static int[] landscape(int width, int height) {
         return new int[]{Math.max(width, height), Math.min(width, height)};

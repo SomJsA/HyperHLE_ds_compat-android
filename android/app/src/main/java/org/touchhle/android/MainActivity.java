@@ -373,6 +373,7 @@ public class MainActivity extends SDLActivity {
             params.topMargin = dp(14) + top;
             params.rightMargin = dp(16) + right;
             fpsOverlay.setLayoutParams(params);
+            placeFpsOverlay();
         }
         if (rotateScreenButton != null
                 && rotateScreenButton.getLayoutParams() instanceof RelativeLayout.LayoutParams) {
@@ -1275,6 +1276,16 @@ public class MainActivity extends SDLActivity {
         mLayout.addView(view, params);
         view.bringToFront();
         fpsOverlay = view;
+        view.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> placeFpsOverlay());
+        mLayout.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> placeFpsOverlay());
+    }
+
+    private void placeFpsOverlay() {
+        if (fpsOverlay == null || mLayout == null) return;
+        int offset = DisplayFrameGeometry.fpsTranslation(
+                mLayout.getWidth(), mLayout.getHeight(), fpsOverlay.getLeft(),
+                fpsOverlay.getTop(), fpsOverlay.getHeight(), safeInsets[3]);
+        if (fpsOverlay.getTranslationY() != offset) fpsOverlay.setTranslationY(offset);
     }
 
     private void requestFrameBurst() {

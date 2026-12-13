@@ -51,7 +51,28 @@ public final class DisplayFrameGeometryTest {
         internalPixels();
         insets();
         handOffFormatting();
+        fpsPanel();
         System.out.println("DisplayFrameGeometryTest: " + checks + " checks passed");
+    }
+
+    private static void fpsPanel() {
+        checkEquals(180, DisplayFrameGeometry.fpsTranslation(1920, 1200, 1392, 84, 160, 0),
+                "tablet capture button clears the movement prompt");
+        checkEquals(0, DisplayFrameGeometry.fpsTranslation(3200, 900, 2760, 24, 128, 0),
+                "a wide screen keeps the corner clear");
+        checkEquals(0, DisplayFrameGeometry.fpsTranslation(1280, 720, 900, 172, 80, 0),
+                "a safe-area inset already clears the prompt");
+        checkEquals(0, DisplayFrameGeometry.fpsTranslation(0, 0, 0, 0, 0, 0),
+                "before first layout");
+        for (int width : new int[]{320, 600, 750, 900, 1200, 1440, 1920, 2560, 3440}) {
+            for (int height : new int[]{320, 375, 720, 900, 1200}) {
+                int dy = DisplayFrameGeometry.fpsTranslation(width, height, width / 2, 14, 112, 34);
+                check(14 + dy >= height / 5, "overlap clears tutorial");
+                check(14 + dy + 112 <= height - 34, "bottom inset respected");
+            }
+        }
+        checkEquals(16, DisplayFrameGeometry.fpsTranslation(640, 240, 320, 14, 180, 30),
+                "clip to available height on a tiny surface");
     }
 
     private static void guestFrame() {
