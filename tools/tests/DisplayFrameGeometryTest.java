@@ -56,6 +56,17 @@ public final class DisplayFrameGeometryTest {
     }
 
     private static void fpsPanel() {
+        checkEquals(8, DisplayFrameGeometry.menuPanelTop(1200, 0, 46, 8),
+                "16:10 menu stats remain above Sound FX");
+        checkEquals(1, DisplayFrameGeometry.menuPanelTop(320, 0, 24, 6),
+                "original menu stops before header");
+        checkEquals(36, DisplayFrameGeometry.menuPanelTop(720, 36, 32, 12),
+                "menu respects the cutout");
+        for (int height : new int[]{320, 375, 720, 900, 1080, 1200, 1600}) {
+            int panel = height / 16;
+            int top = DisplayFrameGeometry.menuPanelTop(height, 0, panel, 12);
+            check(top >= 0 && top + panel <= height * 25 / 320, "menu header remains visible");
+        }
         checkEquals(180, DisplayFrameGeometry.fpsTranslation(1920, 1200, 1392, 84, 160, 0),
                 "tablet capture button clears the movement prompt");
         checkEquals(0, DisplayFrameGeometry.fpsTranslation(3200, 900, 2760, 24, 128, 0),

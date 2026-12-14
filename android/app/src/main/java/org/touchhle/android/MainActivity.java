@@ -74,6 +74,7 @@ public class MainActivity extends SDLActivity {
     private int statsLogTick;
     private Handler fpsHandler;
     private TextView fpsOverlay;
+    private boolean menuCounter;
     private Button rotateScreenButton;
     private OrientationEventListener orientationListener;
     private int lockedLandscapeSide;
@@ -1282,7 +1283,10 @@ public class MainActivity extends SDLActivity {
 
     private void placeFpsOverlay() {
         if (fpsOverlay == null || mLayout == null) return;
-        int offset = DisplayFrameGeometry.fpsTranslation(
+        int offset = menuCounter
+                ? DisplayFrameGeometry.menuPanelTop(mLayout.getHeight(), safeInsets[1],
+                        fpsOverlay.getHeight(), dp(4)) - fpsOverlay.getTop()
+                : DisplayFrameGeometry.fpsTranslation(
                 mLayout.getWidth(), mLayout.getHeight(), fpsOverlay.getLeft(),
                 fpsOverlay.getTop(), fpsOverlay.getHeight(), safeInsets[3]);
         if (fpsOverlay.getTranslationY() != offset) fpsOverlay.setTranslationY(offset);
@@ -1324,10 +1328,22 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    private void setCounterMode(boolean menu) {
+        if (fpsOverlay == null || menuCounter == menu) return;
+        menuCounter = menu;
+        fpsOverlay.setSingleLine(menu);
+        fpsOverlay.setTextSize(menu ? 11 : 14);
+        int x = dp(menu ? 6 : 12);
+        int y = dp(menu ? 3 : 7);
+        fpsOverlay.setPadding(x, y, x, y);
+        placeFpsOverlay();
+    }
+
     private void updateFpsOverlay() {
         try {
             long frames = nativeGetFrameCounter();
             long packed = nativeGetFrameStats();
+            if (fpsOverlay != null) setCounterMode(nativeFrontendVisible());
             double average = (packed & 0xffffL) / 10.0;
             double onePercentLow = ((packed >>> 16) & 0xffffL) / 10.0;
             double minimum = ((packed >>> 32) & 0xffffL) / 10.0;
@@ -1335,7 +1351,7 @@ public class MainActivity extends SDLActivity {
                 double frameMs = 1000.0 / average;
                 if (fpsOverlay != null) {
                     fpsOverlay.setText(String.format(Locale.US,
-                            "FPS %.1f  1%% low %.1f" + "\n"
+                            "FPS %.1f  1%% low %.1f" + (menuCounter ? "  " : "\n")
                                     + "min %.1f  %.1f ms  #%d",
                             average, onePercentLow, minimum, frameMs, frames));
                 }
@@ -1357,7 +1373,7 @@ public class MainActivity extends SDLActivity {
             String note = left < 0 ? LauncherLanguage.text("转储不可用", "Capture unavailable")
                     : left == 0 ? LauncherLanguage.text("点按抓取 32 帧", "Tap for 32 frames")
                     : LauncherLanguage.text("待抓取 ", "Frames left ") + left;
-            fpsOverlay.append("\n" + note);
+            fpsOverlay.append((menuCounter ? "  " : "\n") + note);
         }
         if (fpsHandler != null) {
             fpsHandler.postDelayed(fpsUpdateRunnable, 500);
@@ -1373,6 +1389,7 @@ public class MainActivity extends SDLActivity {
     private static native int nativeFrameBurst(boolean trigger);
     private static native long nativeGetFrameCounter();
     private static native long nativeGetFrameStats();
+    private static native boolean nativeFrontendVisible();
 
     private File ensureBundledIpaCopied() throws IOException {
         AssetManager assets = getAssets();

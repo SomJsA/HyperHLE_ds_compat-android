@@ -56,6 +56,14 @@ final class DisplayFrameGeometry {
         return Math.max(0, Math.min(belowTutorial, lastTop) - top);
     }
 
+    // The menu's header starts near 26/320 and its first interactive row
+    // near 72/320. A tap on the stats panel must not mask either one.
+    static int menuPanelTop(int height, int insetTop, int panelHeight, int preferredGap) {
+        int safe = Math.max(0, insetTop);
+        int room = Math.max(0, height * 25 / 320 - safe - panelHeight);
+        return safe + Math.min(Math.max(0, preferredGap), room);
+    }
+
     /** Landscape order of a drawable, whatever orientation it was reported in. */
     static int[] landscape(int width, int height) {
         return new int[]{Math.max(width, height), Math.min(width, height)};
