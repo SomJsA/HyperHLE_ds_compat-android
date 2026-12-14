@@ -30,7 +30,9 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.Display;
 import android.view.OrientationEventListener;
+import android.content.Context;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -42,6 +44,7 @@ import android.view.PixelCopy;
 
 import org.libsdl.app.DeadSpaceControllerManager;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -173,6 +176,8 @@ public class MainActivity extends SDLActivity {
         if (chapterOverlay != null) { chapterOverlay.setRunning(!manualPause); }
         if (manualPause) {
             pauseNativeThread();
+        } else {
+            retryDeferredSurface();
         }
         scheduleImmersiveMode();
         if (showFps || logStats) {
@@ -508,6 +513,70 @@ public class MainActivity extends SDLActivity {
         return true;
     }
 
+    // SDL can receive the final landscape size before Android finishes updating
+    // getRequestedOrientation(). It then skips that callback and leaves its
+    // resume gate closed indefinitely, even after a game menu is dismissed.
+    private final class GameSurface extends SDLSurface {
+        private SurfaceHolder deferredHolder;
+        private int deferredFormat, deferredWidth, deferredHeight, deferredGeneration;
+
+        GameSurface(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            deferredHolder = null;
+            super.surfaceChanged(holder, format, width, height);
+            if (!mIsSurfaceReady && width > height && height > 0 && holder.getSurface().isValid()) {
+                deferredHolder = holder;
+                deferredFormat = format;
+                deferredWidth = width;
+                deferredHeight = height;
+                deferredGeneration = holder.getSurface().getGenerationId();
+                Log.i(TAG, "[DSsurface] deferred landscape " + width + "x" + height
+                        + " requested=" + getRequestedOrientation());
+                post(this::retryDeferredLandscape);
+            }
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            deferredHolder = null;
+            super.surfaceDestroyed(holder);
+        }
+
+        void retryDeferredLandscape() {
+            SurfaceHolder holder = deferredHolder;
+            if (holder == null || mSurface != this || holder != getHolder() || mIsSurfaceReady
+                    || !activityResumed || manualPause || !hasWindowFocus()
+                    || isFinishing() || isDestroyed() || !isAttachedToWindow()) return;
+            Surface surface = holder.getSurface();
+            if (!surface.isValid() || surface.getGenerationId() != deferredGeneration) return;
+            android.graphics.Rect frame = holder.getSurfaceFrame();
+            if (frame.width() != deferredWidth || frame.height() != deferredHeight) return;
+            int orientation = getRequestedOrientation();
+            if (orientation != ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    && orientation != ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    && orientation != ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) return;
+
+            // Let SDL validate the same live surface and apply its normal focus,
+            // lifecycle and semaphore checks. Never force readiness or nativeResume.
+            deferredHolder = null;
+            super.surfaceChanged(holder, deferredFormat, deferredWidth, deferredHeight);
+            Log.i(TAG, "[DSsurface] retried landscape ready=" + mIsSurfaceReady);
+        }
+    }
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new GameSurface(context);
+    }
+
+    private void retryDeferredSurface() {
+        if (mSurface instanceof GameSurface) ((GameSurface) mSurface).retryDeferredLandscape();
+    }
+
     private void pauseForMenu() {
         if (!manualPause) {
             nativePrepareCaptionMenu();
@@ -525,6 +594,7 @@ public class MainActivity extends SDLActivity {
             updateRefreshHint();
             if (chapterOverlay != null) { chapterOverlay.setRunning(true); }
             resumeNativeThread();
+            retryDeferredSurface();
         }
     }
 
@@ -679,6 +749,7 @@ public class MainActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         updateRefreshHint();
         if (hasFocus) {
+            retryDeferredSurface();
             scheduleImmersiveMode();
         }
     }
