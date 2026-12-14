@@ -462,7 +462,7 @@ impl Environment {
                 None
             };
             let window_title = if bundle.bundle_identifier() == "com.ea.deadspace.bv" {
-                "DeadSpace IOS移植".to_string()
+                "DeadSpaceMobile-Restored".to_string()
             } else {
                 format!(
                     "{} (touchHLE {}{}{})",
@@ -1528,6 +1528,8 @@ impl Environment {
         #[cfg(target_os = "android")]
         crate::ds_loading_mask::prime(&mut self);
         #[cfg(target_os = "android")]
+        crate::ds_native_dialogue::prime(&mut self);
+        #[cfg(target_os = "android")]
         crate::fs::ds_chapter_layout::prime(&mut self);
         #[cfg(target_os = "android")]
         crate::ds_skin_math::prime(&mut self);
@@ -1790,6 +1792,7 @@ impl Environment {
                 || crate::ds_shader_projection::handle_breakpoint(self)
                 || crate::ds_full_frame::handle_breakpoint(self)
                 || crate::ds_loading_mask::handle_breakpoint(self)
+                || crate::ds_native_dialogue::handle_breakpoint(self)
                 || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self))
         {

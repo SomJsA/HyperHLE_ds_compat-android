@@ -43,6 +43,8 @@ mod ds_chapter_overlay;
 #[cfg(target_os = "android")]
 mod ds_loading_mask;
 #[cfg(target_os = "android")]
+mod ds_native_dialogue;
+#[cfg(target_os = "android")]
 mod ds_chapter_paging;
 mod ds_game_clock;
 mod ds_display_frame;
