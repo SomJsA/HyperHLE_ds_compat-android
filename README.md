@@ -1,3 +1,24 @@
+# DeadSpaceMobile-Restored · Android ARM64
+
+[下载最新版 / Latest release](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest) · [全平台主页 / Project hub](https://github.com/SomJsA/DeadSpaceMobile-Restored) · [反馈问题 / Report an issue](https://github.com/SomJsA/DeadSpaceMobile-Restored/issues/new/choose)
+
+**DATA 和 HD 两个 APK 都已内置游戏数据和纹理**，任选一个安装即可，无需另外下载 [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md)、原版 IPA 或纹理包。
+
+**Both APKs include the game data and textures.** Install just one. You don’t need a separate download of [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md), the original IPA or a texture pack.
+
+## 选择安装包 / Choose an APK
+
+| 安装包 / APK | 内置纹理 / Included textures | 如何选择 / Which to choose |
+| --- | --- | --- |
+| **DATA** | 原版纹理 / Original textures | 内存占用较低，拿不准时推荐这一版。 / Uses less memory. Start here if you’re unsure. |
+| **HD** | 4× 高清纹理 / 4× HD textures | 纹理更清晰，内存占用更高。 / Sharper textures with higher memory use. |
+
+两个版本使用相同的应用 ID，不能并排安装。升级或切换版本前请备份存档。从[发布页](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest)下载所选 APK。首次启动时，检查画面设置并点「确认并启动」。
+
+Both variants share an application ID and can’t be installed side by side. Back up your saves before updating or switching variants. Download your chosen APK from the [release page](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest). On first launch, review the graphics settings and confirm to start the game.
+
+---
+
 # HyperHLE
 
 **HyperHLE** is an independent fork of the touchHLE project. To avoid any confusion with the upstream repository, please review the key characteristics and context of this fork below.
