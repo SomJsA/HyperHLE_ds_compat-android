@@ -93,6 +93,11 @@ public class MainActivity extends SDLActivity {
     private boolean activityResumed;
     private GameRefreshRate gameRefreshRate;
 
+    private int gameFrameLimit() {
+        return GameRefreshPolicy.cap(getIntent().getIntExtra(
+                LauncherActivity.KEY_CAP, GameRefreshPolicy.DEFAULT_CAP));
+    }
+
     private void updateRefreshHint() {
         if (gameRefreshRate != null) {
             gameRefreshRate.setActive(activityResumed && hasWindowFocus() && !manualPause && !isFinishing());
@@ -127,7 +132,7 @@ public class MainActivity extends SDLActivity {
                 getIntent().getStringExtra(GamepadBindings.KEY))[7];
         super.onCreate(savedInstanceState);
         lockCurrentLandscapeSide();
-        int cap = getIntent().getIntExtra("fps_cap", 0);
+        int cap = gameFrameLimit();
         if (mSurface != null && GameRefreshPolicy.eligible(cap)) {
             gameRefreshRate = new GameRefreshRate(this, mSurface, cap);
         }
@@ -768,7 +773,7 @@ public class MainActivity extends SDLActivity {
                 // the game selects the Chinese string table on a fresh profile.
                 int scale = getIntent().getIntExtra("scale_hack", LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
                 scale = Math.max(1, Math.min(8, scale));
-                int fpsCap = getIntent().getIntExtra("fps_cap", 0);
+                int fpsCap = gameFrameLimit();
                 boolean debugLogs = getIntent().getBooleanExtra("debug_logs", false);
                 boolean dumpFrames = getIntent().getBooleanExtra("dump_frames", false);
                 boolean pcCompat = getIntent().getBooleanExtra("pc_compat", true);
@@ -824,7 +829,7 @@ public class MainActivity extends SDLActivity {
                 args.add("--stick-to-touch=30,190,120,110");
                 args.add("--dpad-to-touch=30,190,120,110");
                 args.add("--disable-analog-stick-tilt-controls");
-                args.add(fpsCap == 0 ? "--fps-limit=off" : "--fps-limit=" + fpsCap);
+                args.add(GameRefreshPolicy.argument(fpsCap));
                 if (debugLogs) {
                     args.add("--print-fps");
                 }
@@ -1356,9 +1361,16 @@ public class MainActivity extends SDLActivity {
                             average, onePercentLow, minimum, frameMs, frames));
                 }
                 if (logStats && (++statsLogTick % 4) == 0) {
+                    // Sample only when stats logging is requested. A refresh hint,
+                    // Display's reported rate and submitted game frames can differ.
+                    Display display = mSurface == null ? null : mSurface.getDisplay();
+                    float hz = display != null && display.isValid() ? display.getRefreshRate() : -1f;
+                    float hint = gameRefreshRate == null ? 0f : gameRefreshRate.requestedFps();
                     Log.i(TAG, String.format(Locale.US,
-                            "[DSstats] fps=%.1f low=%.1f min=%.1f frame_ms=%.2f frames=%d",
-                            average, onePercentLow, minimum, frameMs, frames));
+                            "[DSstats] fps=%.1f low=%.1f min=%.1f frame_ms=%.2f frames=%d"
+                                    + " cap=%d requested_fps=%.2f display_hz=%.2f",
+                            average, onePercentLow, minimum, frameMs, frames,
+                            gameFrameLimit(), hint, hz));
                 }
             } else if (fpsOverlay != null) {
                 fpsOverlay.setText(String.format(Locale.US, "FPS --" + "\n" + "frame %d", frames));

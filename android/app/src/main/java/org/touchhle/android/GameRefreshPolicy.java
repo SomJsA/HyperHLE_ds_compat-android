@@ -8,6 +8,33 @@ package org.touchhle.android;
 final class GameRefreshPolicy {
     private GameRefreshPolicy() {}
 
+    static final int DEFAULT_CAP = 60;
+    private static final int[] LIMITS = {30, 60, 70, 90, 120, 144, 165, 240, 360, 0};
+
+    // Keep the portable configuration range, including explicit zero (uncapped).
+    static int cap(Object saved) {
+        if (!(saved instanceof Integer)) return DEFAULT_CAP;
+        int value = (Integer) saved;
+        return value >= 0 && value <= 1000 ? value : DEFAULT_CAP;
+    }
+
+    static int[] choices(int current) {
+        current = cap(current);
+        for (int limit : LIMITS) {
+            if (limit == current) return LIMITS.clone();
+        }
+        // A custom cap imported from another launcher must still be selectable.
+        int[] result = java.util.Arrays.copyOf(LIMITS, LIMITS.length + 1);
+        result[LIMITS.length - 1] = current;
+        result[LIMITS.length] = 0;
+        return result;
+    }
+
+    static String argument(int limit) {
+        limit = cap(limit);
+        return limit == 0 ? "--fps-limit=off" : "--fps-limit=" + limit;
+    }
+
     static boolean eligible(int cap) {
         return cap == 0 || cap > 60;
     }

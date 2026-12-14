@@ -36,6 +36,10 @@ final class GameRefreshRate extends BroadcastReceiver implements SurfaceHolder.C
         view.getHolder().addCallback(this);
     }
 
+    float requestedFps() {
+        return requested;
+    }
+
     void setActive(boolean value) {
         if (active == value) return;
         active = value;

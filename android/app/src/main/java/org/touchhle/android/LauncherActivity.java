@@ -217,7 +217,7 @@ public class LauncherActivity extends Activity {
         catch (IOException error) { new AlertDialog.Builder(this).setTitle(L("资料位置无法使用")).setMessage(error.getMessage()).setPositiveButton(L("查看设置"),null).show(); }
         freshInstall = freshInstall && !prefs.contains(KEY_SCALE) && !prefs.contains(KEY_PRESET);
         scaleHack = prefs.getInt(KEY_SCALE, LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
-        fpsCap = prefs.getInt(KEY_CAP, 0);
+        fpsCap = GameRefreshPolicy.cap(prefs.getAll().get(KEY_CAP));
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
         fullFrame = LaunchReview.fullFrame(prefs);
         fsrMode = prefs.getInt(KEY_FSR, 0);
@@ -278,7 +278,7 @@ public class LauncherActivity extends Activity {
                     launchIntent.getBooleanExtra("skip_readback", true),
                     launchIntent.getBooleanExtra("gpu_present_copy", false),
                     Math.max(1, Math.min(8, launchIntent.getIntExtra("scale_hack", LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3)))),
-                    launchIntent.getIntExtra("fps_cap", 0),
+                    GameRefreshPolicy.cap(launchIntent.getIntExtra(KEY_CAP, fpsCap)),
                     launchIntent.getBooleanExtra("viewport_stretch", false),
                     launchIntent.getIntExtra("present_fsr", 0),
                     launchIntent.getBooleanExtra("aa", false),
@@ -605,6 +605,7 @@ public class LauncherActivity extends Activity {
         });
         primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
         qualityBlock.addView(primaryResolution);
+        capButton = addCycleButton(qualityBlock, "", view -> chooseFrameLimit());
         CheckBox lightingToggle=addToggle(qualityBlock,L("高级光影"),
                 L("恢复护甲与环境反光、动态灯光等原生高档效果；普通版默认关闭，HD版默认开启。"),LaunchReview.lighting(prefs));
         lightingToggle.setOnCheckedChangeListener((button,checked)-> {
@@ -871,17 +872,12 @@ public class LauncherActivity extends Activity {
 
         addSection(advancedContainer, L("性能"));
         fpsToggle = addToggle(advancedContainer,
-                L("显示实际 FPS"),
-                L("基于 presentRenderbuffer 的真实帧计数，显示 FPS、平均帧时间和累计帧号。"),
+                L("显示游戏 FPS"),
+                L("显示游戏每秒提交的帧数、平均帧时间和累计帧号。屏幕刷新率由系统决定。"),
                 showFps);
         fpsToggle.setOnCheckedChangeListener((button, checked) -> {
             showFps = checked;
             saveCurrentSettings();
-        });
-        capButton = addCycleButton(advancedContainer, "", v -> {
-            fpsCap = fpsCap == 0 ? 70 : (fpsCap == 70 ? 60 : (fpsCap == 60 ? 30 : 0));
-            updateChoiceLabels();
-            onQualitySettingChanged();
         });
         stretchButton = addCycleButton(advancedContainer, "", v -> {
             stretchViewport = !stretchViewport;
@@ -1188,6 +1184,28 @@ public class LauncherActivity extends Activity {
         return chip;
     }
 
+    private String frameLimitName(int limit) {
+        return limit == 0 ? L("不限制") : limit + " FPS";
+    }
+
+    private void chooseFrameLimit() {
+        int[] limits = GameRefreshPolicy.choices(fpsCap);
+        String[] names = new String[limits.length];
+        int selected = -1;
+        for (int i = 0; i < limits.length; i++) {
+            names[i] = frameLimitName(limits[i]);
+            if (limits[i] == fpsCap) selected = i;
+        }
+        new AlertDialog.Builder(this).setTitle(L("游戏帧率上限"))
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (fpsCap == limits[which]) return;
+                    fpsCap = limits[which];
+                    updateChoiceLabels();
+                    saveCurrentSettings();
+                }).setNegativeButton(L("取消"), null).show();
+    }
+
     private void updateChoiceLabels() {
         if (primaryResolution!=null) primaryResolution.setText(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame));
         String scaleText;
@@ -1202,20 +1220,7 @@ public class LauncherActivity extends Activity {
         }
         scaleButton.setText(scaleText + "   ›");
 
-        String capText;
-        if (fpsCap == 30) {
-            capText = L("帧率上限：30 FPS");
-        } else if (fpsCap == 70) {
-            capText = L("帧率上限：70 FPS");
-        } else if (fpsCap == 60) {
-            capText = L("帧率上限：60 FPS");
-        } else if (fpsCap > 0) {
-            // The portable configuration accepts custom limits as well.
-            capText = LauncherLanguage.text("帧率上限：" + fpsCap + " FPS", "FPS limit: " + fpsCap + " FPS");
-        } else {
-            capText = L("帧率上限：不限制（推荐）");
-        }
-        capButton.setText(capText + "   ›");
+        capButton.setText(L("游戏帧率上限") + "  " + frameLimitName(fpsCap) + "   ›");
         stretchButton.setText((stretchViewport
                 ? L("画面比例：拉伸铺满（会变形）")
                 : L("画面比例：保持 3:2")) + "   ›");
@@ -1299,7 +1304,6 @@ public class LauncherActivity extends Activity {
     private void applyPresetValues(String preset) {
         if (PRESET_RECOMMENDED.equals(preset)) {
             scaleHack = LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3);
-            fpsCap = 0;
             stretchViewport = false;
             fsrMode = 0;
             aaEnabled = true;
@@ -1311,7 +1315,6 @@ public class LauncherActivity extends Activity {
             clearFsr3PresetValues();
         } else if (PRESET_PERFORMANCE.equals(preset)) {
             scaleHack = 1;
-            fpsCap = 0;
             stretchViewport = false;
             fsrMode = 0;
             aaEnabled = false;
@@ -1323,7 +1326,6 @@ public class LauncherActivity extends Activity {
             clearFsr3PresetValues();
         } else if (PRESET_COMPATIBILITY.equals(preset)) {
             scaleHack = 1;
-            fpsCap = 0;
             stretchViewport = false;
             fsrMode = 0;
             aaEnabled = false;
@@ -1335,7 +1337,6 @@ public class LauncherActivity extends Activity {
             clearFsr3PresetValues();
         } else if (PRESET_FSR3.equals(preset)) {
             scaleHack = 2;
-            fpsCap = 0;
             stretchViewport = false;
             fsrMode = 0;
             aaEnabled = false;
@@ -1536,7 +1537,6 @@ public class LauncherActivity extends Activity {
 
     private boolean matchesRecommendedPreset() {
         return scaleHack == LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3)
-                && fpsCap == 0
                 && !stretchViewport
                 && fsrMode == 0
                 && aaEnabled
@@ -1550,7 +1550,6 @@ public class LauncherActivity extends Activity {
 
     private boolean matchesPerformancePreset() {
         return scaleHack == 1
-                && fpsCap == 0
                 && !stretchViewport
                 && fsrMode == 0
                 && !aaEnabled
@@ -1564,7 +1563,6 @@ public class LauncherActivity extends Activity {
 
     private boolean matchesCompatibilityPreset() {
         return scaleHack == 1
-                && fpsCap == 0
                 && !stretchViewport
                 && fsrMode == 0
                 && !aaEnabled
@@ -1578,7 +1576,6 @@ public class LauncherActivity extends Activity {
 
     private boolean matchesFsr3Preset() {
         return scaleHack == 2
-                && fpsCap == 0
                 && !stretchViewport
                 && fsrMode == 0
                 && !aaEnabled
