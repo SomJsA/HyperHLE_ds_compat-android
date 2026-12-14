@@ -162,6 +162,27 @@ final class DisplayFrameGeometry {
     }
 
     /**
+     * Anchor the text canvas to the game, independently of which side the
+     * cutout is on. Original uses the actual centered 3:2 viewport; cutouts
+     * in its black bars need no second inset. User text offsets apply later.
+     */
+    static float[] overlayRect(int width, int height, int left, int top, int right, int bottom,
+                               boolean fullFrame, boolean stretch) {
+        int w = Math.max(width, 1), h = Math.max(height, 1);
+        int[] safe = safeRect(w, h, left, top, right, bottom);
+        float viewWidth = fullFrame || stretch ? w : Math.min(w, h * BASE_ASPECT);
+        float viewHeight = fullFrame || stretch ? h : Math.min(h, w / BASE_ASPECT);
+        float margin = Math.max((w - viewWidth) * .5f, Math.max(safe[0], w - safe[0] - safe[2]));
+        float y = Math.max((h - viewHeight) * .5f, safe[1]);
+        float endY = Math.min((h + viewHeight) * .5f, safe[1] + safe[3]);
+        if (w - 2f * margin < 1f || endY - y < 1f) {
+            // A malformed inset can even exclude the display centre.
+            return new float[]{safe[0], safe[1], safe[2], safe[3]};
+        }
+        return new float[]{margin, y, w - 2f * margin, endY - y};
+    }
+
+    /**
      * Parse the compact {@code left,top,right,bottom} inset hand-off (physical
      * pixels). Returns {@code null} for malformed input so the caller keeps the
      * unobstructed drawable instead of guessing.

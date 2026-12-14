@@ -160,6 +160,22 @@ public final class DisplayFrameGeometryTest {
                 DisplayFrameGeometry.clampInsets(0, 0, 10, 10, 10, 10), "degenerate drawable");
         checkArray(new int[]{4, 0, 1, 1},
                 DisplayFrameGeometry.safeRect(9, 1, 4, 0, 4, 0), "one pixel tall");
+        for (int width : new int[]{960, 1080, 1620, 1920, 2376, 2557, 3440, 4321}) {
+            for (int preset = 0; preset < 3; ++preset) {
+                boolean full = preset == 0, stretch = preset == 2;
+                float[] left = DisplayFrameGeometry.overlayRect(width, 1080, 111, 5, 9, 26, full, stretch);
+                float[] right = DisplayFrameGeometry.overlayRect(width, 1080, 9, 5, 111, 26, full, stretch);
+                check(java.util.Arrays.equals(left, right), "rotating cutout must not move captions");
+                check(2f * left[0] + left[2] == width, "content keeps the game centre");
+                check(left[0] >= 111 && left[1] >= 5 && left[1] + left[3] <= 1054, "safe bounds");
+                if (preset == 1 && width >= 1920) {
+                    check(left[2] == 1620f, "avoid applying the cutout twice inside a pillarbox");
+                }
+            }
+        }
+        float[] invalid = DisplayFrameGeometry.overlayRect(2400, 1080, 5000, 5000, 5000, 5000, true, false);
+        check(invalid[2] == 1f && invalid[3] == 1f, "bogus insets still leave a pixel");
+
         // Parsing never guesses.
         checkArray(new int[]{34, 0, 0, 12},
                 DisplayFrameGeometry.parseInsets("34,0,0,12"), "parse");

@@ -118,30 +118,9 @@ final class ChapterOverlayView extends View {
         invalidate();
     }
 
-    /**
-     * The rectangle the overlay text may use, as {@code {x, y, width, height}}.
-     *
-     * <p>In full-frame mode this is the whole safe area: the guest canvas has the
-     * real display aspect, so clamping to 3:2 would place chapter titles and
-     * subtitles in the wrong place. Without full-frame the original 3:2 (or
-     * explicit stretch) composition is preserved exactly as before.
-     */
     private float[] contentRect() {
-        int[] insets = DisplayFrameGeometry.clampInsets(getWidth(), getHeight(),
-                safeLeft, safeTop, safeRight, safeBottom);
-        float left = insets[0], top = insets[1];
-        float width = Math.max(1, getWidth() - insets[0] - insets[2]);
-        float height = Math.max(1, getHeight() - insets[1] - insets[3]);
-        if (fullframe) {
-            return new float[]{left, top, width, height};
-        }
-        float contentWidth = width, contentHeight = height;
-        if (!stretch) {
-            if (contentWidth / contentHeight > 1.5f) { contentWidth = contentHeight * 1.5f; }
-            else { contentHeight = contentWidth / 1.5f; }
-        }
-        return new float[]{left + (width - contentWidth) / 2f, top + (height - contentHeight) / 2f,
-                contentWidth, contentHeight};
+        return DisplayFrameGeometry.overlayRect(getWidth(), getHeight(),
+                safeLeft, safeTop, safeRight, safeBottom, fullframe, stretch);
     }
 
     @Override protected void onDetachedFromWindow() {
