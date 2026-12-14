@@ -944,6 +944,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             env.current_thread,
         ) {
             unsafe {
+                #[cfg(target_os = "android")]
+                let _resolve = crate::ds_execution_profile::exact_host_scope("<GL-resolve>");
                 // READ_FRAMEBUFFER_APPLE / DRAW_FRAMEBUFFER_APPLE.
                 gles.BindFramebufferOES(0x8ca8, msaa_fbo);
                 gles.BindFramebufferOES(0x8ca9, resolve_fbo);
@@ -1261,6 +1263,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             log_once!("[present] fast path (drawable == fullscreen layer)");
         }
         unsafe {
+            #[cfg(target_os = "android")]
+            let _direct = crate::ds_execution_profile::exact_host_scope("<GL-present-direct>");
             present_renderbuffer(env, renderbuffer, this);
         }
     } else if !suppress_black_frame {
@@ -1297,6 +1301,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             .readback_fbo;
         // re-borrow
         let read_result = {
+            #[cfg(target_os = "android")]
+            let _read = crate::ds_execution_profile::exact_host_scope("<GL-readback>");
             let maybe_gles = super::sync_context(
                 &mut env.framework_state.opengles,
                 &mut env.objc,
@@ -1350,6 +1356,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         // so the compositor's 60Hz throttle doesn't suppress this tick;
         // recomposite_if_necessary still updates its internal scheduler so
         // NSRunLoop-driven ticks remain rate-limited.
+        #[cfg(target_os = "android")]
+        let _compose = crate::ds_execution_profile::exact_host_scope("<GL-composition>");
         crate::frameworks::core_animation::recomposite_if_necessary(env, true);
     }
 

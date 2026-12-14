@@ -587,8 +587,33 @@ pub struct GLContext {
     raw: usize,
     #[cfg(target_os = "android")]
     actor: Option<std::sync::Arc<crate::gles::ds_render_actor::Actor>>,
+    #[cfg(target_os = "android")]
+    procedures: std::collections::HashMap<&'static str, *const std::ffi::c_void>,
 }
 impl GLContext {
+    /// Always repopulate the global bindings on a context change. Only reuse
+    /// SDL lookups on the same live Android context, never across recreation.
+    pub(crate) fn load_procedures(
+        &mut self,
+        mut resolve: impl FnMut(&'static str) -> *const std::ffi::c_void,
+        install: impl FnOnce(&mut dyn FnMut(&'static str) -> *const std::ffi::c_void),
+    ) {
+        #[cfg(target_os = "android")]
+        {
+            static ENABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let _scope = crate::ds_execution_profile::exact_host_scope("<GL-bindings>");
+            if *ENABLE.get_or_init(|| std::env::var("TOUCHHLE_DS_PROC_CACHE").as_deref() == Ok("1"))
+                && self.actor.is_none() && self.is_current()
+            {
+                install(&mut |name| {
+                    *self.procedures.entry(name).or_insert_with(|| resolve(name))
+                });
+                return;
+            }
+        }
+        install(&mut resolve);
+    }
+
     pub fn is_current(&self) -> bool {
         #[cfg(target_os = "android")]
         if let Some(actor)=&self.actor { return actor.is_selected(self.raw); }
@@ -4155,6 +4180,8 @@ impl Window {
         Ok(GLContext {inner:std::mem::ManuallyDrop::new(gl_ctx),raw,
             #[cfg(target_os = "android")]
             actor,
+            #[cfg(target_os = "android")]
+            procedures: Default::default(),
         })
     }
 
@@ -4273,6 +4300,8 @@ impl Window {
         };
 
         #[cfg(target_os = "android")]
+        let _swap_time = crate::ds_execution_profile::exact_host_scope("<GL-swap>");
+        #[cfg(target_os = "android")]
         if let Some(actor)=self.render_actor.get() {actor.swap();}
         else {self.window.gl_swap_window();}
         #[cfg(not(target_os = "android"))]
@@ -4312,6 +4341,8 @@ impl Window {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        let _swap_time = crate::ds_execution_profile::exact_host_scope("<GL-swap>");
         #[cfg(target_os = "android")]
         if let Some(actor)=self.render_actor.get() {actor.swap();}
         else {self.window.gl_swap_window();}

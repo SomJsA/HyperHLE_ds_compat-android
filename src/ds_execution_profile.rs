@@ -155,7 +155,7 @@ pub fn present(frame: u64) {
             .map(|(&s, m)| (s, m.samples, m.calls, m.elapsed, m.max))
             .collect();
         rows.sort_unstable_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(b.0)));
-        rows.truncate(12);
+        rows.truncate(if cfg!(target_os = "android") { 32 } else { 12 });
         let result = (
             window,
             p.guest.samples,

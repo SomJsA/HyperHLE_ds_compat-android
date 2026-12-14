@@ -1769,6 +1769,8 @@ fn glColorMask(
     alpha: GLboolean,
 ) {
     with_ctx_and_mem(env, |gles, _mem| unsafe {
+        #[cfg(target_os = "android")]
+        let _cost = crate::ds_execution_profile::exact_host_scope("<GL-color-mask>");
         gles.ColorMask(red, green, blue, alpha)
     })
 }
@@ -5520,6 +5522,8 @@ fn glDeleteTextures(env: &mut Environment, n: GLsizei, textures: ConstPtr<GLuint
 fn glActiveTexture(env: &mut Environment, texture: GLenum) {
     let shader_state=super::eagl::shader_compat_state(env);
     let actual=with_ctx_and_mem(env, |gles, _mem| unsafe {
+        #[cfg(target_os = "android")]
+        let _cost = crate::ds_execution_profile::exact_host_scope("<GL-active-texture>");
         gles.ActiveTexture(texture);
         if texture>=gles11::TEXTURE0 && texture<gles11::TEXTURE0+8 {texture}
         else {let mut actual=0;gles.GetIntegerv(gles11::ACTIVE_TEXTURE,&mut actual);actual as u32}

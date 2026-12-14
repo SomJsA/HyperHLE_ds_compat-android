@@ -239,7 +239,7 @@ impl GLESContext for GLES1NativeContext {
         unsafe {
             window.make_gl_context_current(&self.gl_ctx);
         }
-        gles11::load_with(|s| window.gl_get_proc_address(s));
+        self.gl_ctx.load_procedures(|s| window.gl_get_proc_address(s), |load| gles11::load_with(load));
         self.is_loaded = true;
         unsafe { self.driver.initialize_current(); }
         Box::new(self.driver.borrow_native())
@@ -257,7 +257,7 @@ impl GLESContext for GLES1NativeContext {
         }
 
         make_current_fn(&self.gl_ctx);
-        gles11::load_with(loader_fn);
+        self.gl_ctx.load_procedures(loader_fn, |load| gles11::load_with(load));
         self.is_loaded = true;
         unsafe { self.driver.initialize_current(); }
         Box::new(self.driver.borrow_native())
