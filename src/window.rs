@@ -599,13 +599,21 @@ impl GLContext {
         install: impl FnOnce(&mut dyn FnMut(&'static str) -> *const std::ffi::c_void),
     ) {
         #[cfg(target_os = "android")]
+        let _scope = crate::ds_execution_profile::exact_host_scope("<GL-bindings>");
+        #[cfg(target_os = "android")]
         {
             static ENABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let _scope = crate::ds_execution_profile::exact_host_scope("<GL-bindings>");
-            if *ENABLE.get_or_init(|| std::env::var("TOUCHHLE_DS_PROC_CACHE").as_deref() == Ok("1"))
-                && self.actor.is_none() && self.is_current()
-            {
+            let enabled = *ENABLE.get_or_init(|| match std::env::var_os("TOUCHHLE_DS_PROC_CACHE") {
+                None => true,
+                Some(value) => value == "1",
+            });
+            // Worker-owned contexts resolve on their own thread. If we cannot
+            // prove ownership here, use the original loader without caching.
+            if enabled && self.actor.is_none() && self.is_current() {
                 if let Ok(mut table) = self.procedures.try_borrow_mut() {
+                    if !table.is_empty() {
+                        log_once!("[DSgl] reusing GLES addresses on the current Android context");
+                    }
                     install(&mut |name| *table.entry(name).or_insert_with(|| resolve(name)));
                     return;
                 }
