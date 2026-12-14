@@ -347,7 +347,8 @@ public class MainActivity extends SDLActivity {
         }
         setEnv("TOUCHHLE_DS_SAFE_INSETS", DisplayFrameGeometry.formatInsets(insets[0], insets[1], insets[2], insets[3]));
         if (drawable != null) {
-            int[] points = DisplayFrameGeometry.guestPoints(drawable[0], drawable[1]);
+            int[] points = fullFrame ? DisplayFrameGeometry.guestPoints(drawable[0], drawable[1])
+                    : new int[]{480, 320};
             int scale = Math.max(1, Math.min(8, getIntent().getIntExtra("scale_hack",
                     LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3))));
             int[] internal = DisplayFrameGeometry.internalPixels(points, scale);
@@ -528,15 +529,20 @@ public class MainActivity extends SDLActivity {
     }
 
     private void showPauseMenu() {
-        LinearLayout controls=new LinearLayout(this);controls.setOrientation(LinearLayout.VERTICAL);
+        // Keep Resume reachable outside the scrolling body on short landscape windows.
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setPadding(dp(16), 0, dp(16), dp(8));
+        scroll.addView(controls);
         TextView credits = new TextView(this);
         credits.setText(LauncherLanguage.text(
-                "死亡空间移动版（IOS端高清移植）\n基于 touchHLE 与 HyperHLE · 本项目链接当前可能暂时处于私有状态\n项目开发：SomJs\n特别感谢：lxyun_2（腹黑小喵）、MisakaCharlotte（是的呀啊）、特洛克·洛克莱斯、天雷本雷、豆沙包里有磁\n死亡空间贴吧汉化组：https://tieba.baidu.com/wxf/341915?kw=%E6%AD%BB%E4%BA%A1%E7%A9%BA%E9%97%B4&fr=sharewise\nSomJs · Bilibili：https://space.bilibili.com/34237026\n问题反馈 / Bug reports：https://github.com/SomJsA/DeadSpaceMobile-Community/issues",
-                "Dead Space Mobile (iOS HD port)\nBuilt on touchHLE and HyperHLE · project links may currently be private\nDevelopment: SomJs\nThanks: lxyun_2, MisakaCharlotte, Trok-Lockles, Tianlei Benlei, Dou Sha Bao\nDead Space Tieba translation team: https://tieba.baidu.com/wxf/341915?kw=%E6%AD%BB%E4%BA%A1%E7%A9%BA%E9%97%B4&fr=sharewise\nSomJs · Bilibili: https://space.bilibili.com/34237026\nBug reports: https://github.com/SomJsA/DeadSpaceMobile-Community/issues"));
+                "DeadSpaceMobile-Restored\n基于 touchHLE 与 HyperHLE\n项目开发：SomJs\n特别感谢：lxyun_2（腹黑小喵）、MisakaCharlotte（是的呀啊）、特洛克·洛克莱斯、天雷本雷、豆沙包里有磁\n死亡空间贴吧汉化组：https://tieba.baidu.com/wxf/341915?kw=%E6%AD%BB%E4%BA%A1%E7%A9%BA%E9%97%B4&fr=sharewise\nSomJs · Bilibili：https://space.bilibili.com/34237026\n问题反馈 / Bug reports：https://github.com/SomJsA/DeadSpaceMobile-Restored/issues",
+                "DeadSpaceMobile-Restored\nBuilt on touchHLE and HyperHLE\nDevelopment: SomJs\nThanks: lxyun_2, MisakaCharlotte, Trok-Lockles, Tianlei Benlei, Dou Sha Bao\nDead Space Tieba translation team: https://tieba.baidu.com/wxf/341915?kw=%E6%AD%BB%E4%BA%A1%E7%A9%BA%E9%97%B4&fr=sharewise\nSomJs · Bilibili: https://space.bilibili.com/34237026\nBug reports: https://github.com/SomJsA/DeadSpaceMobile-Restored/issues"));
         credits.setTextSize(10);
         credits.setTextColor(Color.LTGRAY);
         credits.setPadding(dp(12), dp(8), dp(12), dp(10));
-        controls.addView(credits);
+        credits.setVisibility(android.view.View.GONE);
         android.widget.Button subtitleSettings = new android.widget.Button(this);
         subtitleSettings.setText(LauncherLanguage.text("字幕显示设置 · 位置 / 字号 / 颜色 / 透明度","Subtitle display · position / size / colour / opacity"));
         subtitleSettings.setOnClickListener(view -> {
@@ -544,16 +550,10 @@ public class MainActivity extends SDLActivity {
             if (settings != null) { showTrackedPauseDialog(settings); }
             else { Toast.makeText(this, LauncherLanguage.text("高清字幕组件未启用","HD subtitles are not enabled"), Toast.LENGTH_SHORT).show(); }
         });
-        controls.addView(subtitleSettings);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(LauncherLanguage.text("游戏已暂停","Game paused"))
-                .setMessage(LauncherLanguage.text("返回键不会直接退出游戏。返回启动器或退出游戏前都会再次确认。","Back pauses the game. Returning to the launcher or exiting requires confirmation."))
-                .setView(controls)
-                .setPositiveButton(LauncherLanguage.text("继续游戏","Resume game"), (d, which) -> resumeFromMenu())
-                .setNeutralButton(LauncherLanguage.text("返回启动器","Return to launcher"), (d, which) -> confirmReturnToLauncher())
-                .setNegativeButton(LauncherLanguage.text("退出游戏","Exit game"), (d, which) -> confirmExitGame())
-                .setOnCancelListener(d -> resumeFromMenu())
-                .create();
+        if (chapterOverlay != null) controls.addView(subtitleSettings);
+        controls.addView(pauseAction(LauncherLanguage.text("返回启动器", "Return to launcher"),
+                this::confirmReturnToLauncher));
+        controls.addView(pauseAction(LauncherLanguage.text("退出游戏", "Exit game"), this::confirmExitGame));
         if (saveNodeMonitor != null) {
             LinearLayout panel = new LinearLayout(this); panel.setPadding(dp(20), dp(4), dp(20), dp(4));
             Button mark = new Button(this); mark.setText(LauncherLanguage.text("标记最近一次游戏存档","Mark latest game save"));
@@ -567,7 +567,26 @@ public class MainActivity extends SDLActivity {
             });
             panel.addView(mark); controls.addView(panel);
         }
+        controls.addView(pauseAction(LauncherLanguage.text("关于 DeadSpaceMobile-Restored", "About DeadSpaceMobile-Restored"),
+                () -> credits.setVisibility(credits.getVisibility() == android.view.View.VISIBLE
+                        ? android.view.View.GONE : android.view.View.VISIBLE)));
+        controls.addView(credits);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(LauncherLanguage.text("游戏已暂停","Game paused"))
+                .setView(scroll)
+                .setPositiveButton(LauncherLanguage.text("继续游戏","Resume game"), (d, which) -> resumeFromMenu())
+                .setOnCancelListener(d -> resumeFromMenu())
+                .create();
         showTrackedPauseDialog(dialog);
+    }
+
+    private Button pauseAction(String label, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(v -> action.run());
+        return button;
     }
 
     private void captureSaveNodePicture(File node, SaveNodeArchive archive) {
@@ -613,7 +632,7 @@ public class MainActivity extends SDLActivity {
                     nativeSendQuit();
                     finish();
                 })
-                .setNegativeButton(LauncherLanguage.text(LauncherLanguage.text("取消","Cancel"),"Cancel"), (d, which) -> showPauseMenu())
+                .setNegativeButton(LauncherLanguage.text("取消","Cancel"), (d, which) -> showPauseMenu())
                 .setOnCancelListener(d -> showPauseMenu())
                 .create();
         showTrackedPauseDialog(dialog);
@@ -624,7 +643,7 @@ public class MainActivity extends SDLActivity {
                 .setTitle(LauncherLanguage.text("返回启动器？","Return to launcher?"))
                 .setMessage(LauncherLanguage.text("未写入存档的进度可能丢失。确认结束当前游戏并返回启动器？","Unsaved progress may be lost. End this game and return to the launcher?"))
                 .setPositiveButton(LauncherLanguage.text("返回启动器","Return to launcher"), (d, which) -> returnToLauncher())
-                .setNegativeButton(LauncherLanguage.text(LauncherLanguage.text("取消","Cancel"),"Cancel"), (d, which) -> showPauseMenu())
+                .setNegativeButton(LauncherLanguage.text("取消","Cancel"), (d, which) -> showPauseMenu())
                 .setOnCancelListener(d -> showPauseMenu())
                 .create();
         showTrackedPauseDialog(dialog);

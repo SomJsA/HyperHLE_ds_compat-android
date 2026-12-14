@@ -52,6 +52,7 @@ public class LauncherActivity extends Activity {
     static final String KEY_DUMPS = "dump_frames";
     static final String KEY_COMPAT = "pc_compat";
     static final String KEY_SCALE = "scale_hack";
+    static final String KEY_RESOLUTION_MODE = "resolution_mode";
     static final String KEY_CAP = "fps_cap";
     static final String KEY_STRETCH = "viewport_stretch";
     /** R7 automatic full-frame (default on): the guest frame follows the real
@@ -145,6 +146,10 @@ public class LauncherActivity extends Activity {
     private final Button[] presetButtons = new Button[PRESET_KEYS.length];
     private boolean fsr3Supported;
     private Button scaleButton;
+    private Button resolutionButton;
+    private int resolutionMode;
+    private int customScale;
+    private boolean customFull, customStretch;
     private Button capButton;
     private Button stretchButton;
     private Button fsrButton;
@@ -220,6 +225,13 @@ public class LauncherActivity extends Activity {
         fpsCap = GameRefreshPolicy.cap(prefs.getAll().get(KEY_CAP));
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
         fullFrame = LaunchReview.fullFrame(prefs);
+        resolutionMode = ResolutionPolicy.migrate(prefs.getInt(KEY_RESOLUTION_MODE, -1),
+                prefs.contains(KEY_SCALE), PRESET_RECOMMENDED.equals(prefs.getString(KEY_PRESET,"")),
+                scaleHack, fullFrame, stretchViewport);
+        customScale = prefs.getInt("custom_scale", scaleHack);
+        customFull = prefs.getBoolean("custom_fullframe", fullFrame);
+        customStretch = prefs.getBoolean("custom_stretch", stretchViewport);
+        applyResolution(resolutionMode);
         fsrMode = prefs.getInt(KEY_FSR, 0);
         aaEnabled = prefs.getBoolean(KEY_AA, false);
         sharpenTenths = prefs.getInt(KEY_SHARPEN, 0);
@@ -450,12 +462,12 @@ public class LauncherActivity extends Activity {
                 ScrollView.LayoutParams.WRAP_CONTENT));
 
         content.addView(text(L("00 关于"), 18, COLOR_ACCENT, true));
-        TextView eyebrow = text("DEAD SPACE MOBILE  /  IOS HD PORT  /  1.3.34", 11, COLOR_ACCENT, true);
+        TextView eyebrow = text("R8  /  ANDROID  /  1.3.34", 11, COLOR_ACCENT, true);
         eyebrow.setLetterSpacing(0.22f);
         eyebrow.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         content.addView(eyebrow);
 
-        TextView title = text(L("死亡空间移动版（IOS端高清移植）"), 30, COLOR_TEXT, true);
+        TextView title = text("DeadSpaceMobile-Restored", 30, COLOR_TEXT, true);
         title.setPadding(0, dp(7), 0, dp(3));
         content.addView(title);
 
@@ -492,12 +504,10 @@ public class LauncherActivity extends Activity {
         heroKicker.setLetterSpacing(0.2f);
         heroKicker.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         heroCopy.addView(heroKicker);
-        TextView heroTitle = text("DEAD SPACE", 27, COLOR_TEXT, true);
-        heroTitle.setLetterSpacing(0.08f);
+        TextView heroTitle = text("DeadSpaceMobile-Restored", 22, COLOR_TEXT, true);
+        heroTitle.setLetterSpacing(0.01f);
         heroTitle.setPadding(0, dp(2), 0, 0);
         heroCopy.addView(heroTitle);
-        TextView heroName = text(L("死亡空间移动版（IOS端高清移植）"), 17, COLOR_TEXT, true);
-        heroCopy.addView(heroName);
         TextView heroBody = text(
                 L("原版 1.3.34 内容 · PC 主线修复 · Android 触摸与横屏适配"),
                 12, COLOR_MUTED, false);
@@ -521,7 +531,7 @@ public class LauncherActivity extends Activity {
         creditsLabel.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         creditsLabel.setGravity(Gravity.END);
         credits.addView(creditsLabel);
-        TextView projectCredit = text(L("死亡空间移动版（IOS端高清移植）") + " · SomJs", 10, COLOR_TEXT, false);
+        TextView projectCredit = text("DeadSpaceMobile-Restored" + " · SomJs", 10, COLOR_TEXT, false);
         projectCredit.setGravity(Gravity.END);
         projectCredit.setPadding(0, dp(5), 0, 0);
         credits.addView(projectCredit);
@@ -536,7 +546,7 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView creditsPanel = text(
-                L("死亡空间移动版（IOS端高清移植）") + "\n" +
+                "DeadSpaceMobile-Restored" + "\n" +
                         L("基于 touchHLE 与 HyperHLE\n") +
                         L("本项目链接当前可能暂时处于私有状态\n") +
                         L("SomJs：项目主要开发、手柄游玩测试、骁龙 Android 设备游玩测试\n") +
@@ -545,7 +555,7 @@ public class LauncherActivity extends Activity {
                         L("特洛克·洛克莱斯：超级检查测试\n") +
                         L("天雷本雷：键鼠游玩测试、天玑 Android 设备游玩测试\n") +
                         L("豆沙包里有磁：键鼠测试（顶着极低的全转储帧率）\n") +
-                        L("问题反馈：https://github.com/SomJsA/DeadSpaceMobile-Community/issues\n") +
+                        L("问题反馈：https://github.com/SomJsA/DeadSpaceMobile-Restored/issues\n") +
                         L("项目 / Project：https://github.com/SomJsA/HyperHLE_ds_compat-android\n") +
                         L("上游 / Upstream：https://github.com/touchHLE/touchHLE · https://github.com/HyperHLE/HyperHLE\n") +
                         L("SomJs 渠道：Bilibili https://space.bilibili.com/34237026 · Reddit https://www.reddit.com/user/SomJs/ · GitHub https://github.com/SomJsA\n") +
@@ -599,8 +609,17 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,dp(48)));
 
         View displayAnchor=new View(this);qualityBlock.addView(displayAnchor,new LinearLayout.LayoutParams(1,1));
+        resolutionButton = addCycleButton(qualityBlock, "", v -> new AlertDialog.Builder(this)
+                .setTitle(LauncherLanguage.text("分辨率模式", "Resolution mode"))
+                .setSingleChoiceItems(LaunchReview.modeNames(), resolutionMode, (dialog, selected) -> {
+                    applyResolution(selected);
+                    updateChoiceLabels();
+                    onQualitySettingChanged();
+                    dialog.dismiss();
+                }).setNegativeButton(L("取消"), null).show());
         scaleButton = addCycleButton(qualityBlock, "", v -> {
-            scaleHack = scaleHack >= 8 ? 1 : scaleHack + 1;
+            customScale = scaleHack >= 8 ? 1 : scaleHack + 1;
+            applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();onQualitySettingChanged();
         });
         primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
@@ -879,18 +898,17 @@ public class LauncherActivity extends Activity {
             showFps = checked;
             saveCurrentSettings();
         });
-        stretchButton = addCycleButton(advancedContainer, "", v -> {
-            stretchViewport = !stretchViewport;
+        fullFrameButton = addCycleButton(advancedContainer, "", v -> {
+            customFull = !fullFrame;
+            customStretch = false;
+            applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();
             onQualitySettingChanged();
         });
-        fullFrameButton = addCycleButton(advancedContainer, "", v -> {
-            fullFrame = !fullFrame;
-            // Stretch distorts the original 3:2 frame on purpose; the automatic
-            // full-frame candidate never does, so they are mutually exclusive.
-            if (fullFrame) {
-                stretchViewport = false;
-            }
+        stretchButton = addCycleButton(advancedContainer, "", v -> {
+            customStretch = !stretchViewport;
+            customFull = false;
+            applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();
             onQualitySettingChanged();
         });
@@ -1106,16 +1124,16 @@ public class LauncherActivity extends Activity {
         rail.setPadding(dp(18), dp(24), dp(18), dp(18));
         rail.setBackground(panelBackground(COLOR_BG, COLOR_LINE));
 
-        TextView brand = text("DEAD SPACE", 17, COLOR_TEXT, true);
-        brand.setLetterSpacing(0.24f);
+        TextView brand = text("DeadSpaceMobile-", 15, COLOR_TEXT, true);
+        brand.setLetterSpacing(0.01f);
         brand.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         rail.addView(brand);
-        TextView brandSub = text("IOS HD PORT  /  1.3.34", 10, COLOR_ACCENT, true);
-        brandSub.setLetterSpacing(0.18f);
+        TextView brandSub = text("Restored", 15, COLOR_ACCENT, true);
+        brandSub.setLetterSpacing(0.01f);
         brandSub.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         brandSub.setPadding(0, dp(2), 0, dp(5));
         rail.addView(brandSub);
-        TextView brandName = text(L("死亡空间移动版"), 13, COLOR_MUTED, false);
+        TextView brandName = text("R8  /  Android", 13, COLOR_MUTED, false);
         brandName.setPadding(0, 0, 0, dp(22));
         rail.addView(brandName);
 
@@ -1206,7 +1224,22 @@ public class LauncherActivity extends Activity {
                 }).setNegativeButton(L("取消"), null).show();
     }
 
+    private void applyResolution(int mode) {
+        int recommended = LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3);
+        ResolutionPolicy policy = new ResolutionPolicy(mode, recommended, customScale, customFull, customStretch);
+        resolutionMode = policy.mode;
+        scaleHack = policy.scale;
+        fullFrame = policy.fullFrame;
+        stretchViewport = policy.stretch;
+    }
+
     private void updateChoiceLabels() {
+        resolutionButton.setText(LauncherLanguage.text("分辨率模式", "Resolution mode")
+                + "  " + LaunchReview.modeNames()[resolutionMode] + "   ›");
+        boolean custom = resolutionMode == ResolutionPolicy.CUSTOM;
+        scaleButton.setVisibility(custom ? View.VISIBLE : View.GONE);
+        fullFrameButton.setVisibility(custom ? View.VISIBLE : View.GONE);
+        stretchButton.setVisibility(custom && !fullFrame ? View.VISIBLE : View.GONE);
         if (primaryResolution!=null) primaryResolution.setText(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame));
         String scaleText;
         if (scaleHack <= 1) {
@@ -1302,6 +1335,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void applyPresetValues(String preset) {
+        if (PRESET_CUSTOM.equals(preset)) return;
         if (PRESET_RECOMMENDED.equals(preset)) {
             scaleHack = LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3);
             stretchViewport = false;
@@ -1351,6 +1385,14 @@ public class LauncherActivity extends Activity {
             fsr3GpuDepthEnabled = true;
             fsr3AsyncEnabled = true;
             fsr3DirectOutputEnabled = false;
+        }
+        if (PRESET_RECOMMENDED.equals(preset)) {
+            applyResolution(ResolutionPolicy.SMART);
+        } else {
+            customScale = scaleHack;
+            customFull = fullFrame;
+            customStretch = stretchViewport;
+            applyResolution(ResolutionPolicy.CUSTOM);
         }
     }
 
@@ -1506,6 +1548,10 @@ public class LauncherActivity extends Activity {
                 .putInt(KEY_TILT_THRESHOLD, tiltPulseThresholdMilliG)
                 .putInt(KEY_TILT_COOLDOWN, tiltPulseCooldownMs)
                 .putBoolean(KEY_TEXTURES, bundledTextures)
+                .putInt(KEY_RESOLUTION_MODE, resolutionMode)
+                .putInt("custom_scale", customScale)
+                .putBoolean("custom_fullframe", customFull)
+                .putBoolean("custom_stretch", customStretch)
                 .putInt(KEY_SCALE, scaleHack)
                 .putInt(KEY_CAP, fpsCap)
                 .putBoolean(KEY_STRETCH, stretchViewport)
@@ -1536,7 +1582,7 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean matchesRecommendedPreset() {
-        return scaleHack == LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3)
+        return resolutionMode == ResolutionPolicy.SMART && scaleHack == LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3)
                 && !stretchViewport
                 && fsrMode == 0
                 && aaEnabled
@@ -1703,8 +1749,10 @@ public class LauncherActivity extends Activity {
 
     private void startGame() {
         if (!prefs.getBoolean(LaunchReview.REVIEWED,false)) {
-            LaunchReview.show(this,prefs,scaleHack,stretchViewport,fullFrame,(text,lighting,textures,scale,language)-> {
-                scaleHack=scale;
+            LaunchReview.show(this,prefs,resolutionMode,customScale,customStretch,customFull,(text,lighting,textures,mode,scale,language)-> {
+                customScale=scale;
+                applyResolution(mode);
+                if (mode != ResolutionPolicy.SMART) qualityPreset = PRESET_CUSTOM;
                 bundledTextures=textures;
                 prefs.edit().putBoolean("overlay_enabled",text).putBoolean(LaunchReview.LIGHTING,lighting)
                         .putBoolean(KEY_TEXTURES,textures)
@@ -1721,6 +1769,8 @@ public class LauncherActivity extends Activity {
         PackageIntegrity.run(this,false,bundledTextures,this::startGamePrepared);
     }
     private void startGamePrepared(File preparedIpa) {
+        // A fold or window resize can happen during the review dialog.
+        applyResolution(resolutionMode);
         startGameWithConfig(
                 showFps,
                 debugLogs,
@@ -1839,6 +1889,7 @@ public class LauncherActivity extends Activity {
         intent.putExtra("gpu_present_copy", gpuPresentCopy);
         intent.putExtra("bundled_textures", bundledTextures);
         intent.putExtra("advanced_lighting",getIntent().getBooleanExtra("advanced_lighting",LaunchReview.lighting(prefs)));
+        intent.putExtra(KEY_FULLFRAME, !stretch && getIntent().getBooleanExtra(KEY_FULLFRAME,fullFrame));
         intent.putExtra("scale_hack", scale);
         intent.putExtra("fps_cap", cap);
         intent.putExtra("viewport_stretch", stretch);

@@ -1526,6 +1526,8 @@ impl Environment {
         crate::ds_shader_projection::prime(&mut self);
         crate::ds_full_frame::prime(&mut self);
         #[cfg(target_os = "android")]
+        crate::ds_loading_mask::prime(&mut self);
+        #[cfg(target_os = "android")]
         crate::fs::ds_chapter_layout::prime(&mut self);
         #[cfg(target_os = "android")]
         crate::ds_skin_math::prime(&mut self);
@@ -1787,6 +1789,7 @@ impl Environment {
                 || crate::ds_game_clock::handle_breakpoint(self)
                 || crate::ds_shader_projection::handle_breakpoint(self)
                 || crate::ds_full_frame::handle_breakpoint(self)
+                || crate::ds_loading_mask::handle_breakpoint(self)
                 || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self))
         {

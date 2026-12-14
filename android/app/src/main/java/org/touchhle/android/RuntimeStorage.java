@@ -140,12 +140,13 @@ final class RuntimeStorage {
     }
     private static char preferenceType(String key) {
         if ("quality_preset".equals(key)||SaveNodeMonitor.KEY_SESSION.equals(key))return 's';
-        for(String name:new String[]{"scale_hack","fps_cap","present_fsr","present_sharpen","shadow_boost"})if(name.equals(key))return 'i';
-        for(String name:new String[]{"show_fps","debug_logs","dump_frames","pc_compat","viewport_stretch","fast_present","skip_readback","gpu_present_copy","aa_mode","fsr3_ahb_probe","fsr3_frame_generation","fsr3_real_depth","fsr3_gpu_depth","fsr3_async","fsr3_direct_output","fsr3_force_unsupported","overlay_enabled",LaunchReview.LIGHTING,SaveNodeMonitor.KEY_ENABLED,SaveNodeMonitor.KEY_IMAGES})if(name.equals(key))return 'b';
+        for(String name:new String[]{"resolution_mode","custom_scale","scale_hack","fps_cap","present_fsr","present_sharpen","shadow_boost"})if(name.equals(key))return 'i';
+        for(String name:new String[]{"show_fps","debug_logs","dump_frames","pc_compat","fullframe","custom_fullframe","custom_stretch","viewport_stretch","fast_present","skip_readback","gpu_present_copy","aa_mode","fsr3_ahb_probe","fsr3_frame_generation","fsr3_real_depth","fsr3_gpu_depth","fsr3_async","fsr3_direct_output","fsr3_force_unsupported","overlay_enabled",LaunchReview.LIGHTING,SaveNodeMonitor.KEY_ENABLED,SaveNodeMonitor.KEY_IMAGES})if(name.equals(key))return 'b';
         return 0;
     }
     private static boolean integerInRange(String key,int value) {
-        if("scale_hack".equals(key))return value>=1&&value<=8;
+        if("resolution_mode".equals(key))return value>=0&&value<=2;
+        if("scale_hack".equals(key)||"custom_scale".equals(key))return value>=1&&value<=8;
         if("fps_cap".equals(key))return value>=0&&value<=1000;
         if("present_fsr".equals(key))return value>=0&&value<=2;
         if("present_sharpen".equals(key))return value>=0&&value<=20;

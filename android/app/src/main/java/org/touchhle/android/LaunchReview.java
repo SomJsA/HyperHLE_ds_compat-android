@@ -18,7 +18,7 @@ final class LaunchReview {
     static final String REVIEWED = "launch_review_r4_completed";
     /** R7 automatic full-frame switch. Default on: follow the real drawable. */
     static final String FULLFRAME = LauncherActivity.KEY_FULLFRAME;
-    interface Confirm { void accept(boolean text, boolean lighting, boolean textures, int scale, String language); }
+    interface Confirm { void accept(boolean text, boolean lighting, boolean textures, int mode, int scale, String language); }
     private static String t(String value) { return LauncherLanguage.text(value); }
     static boolean lighting(SharedPreferences preferences) {
         return preferences.getBoolean(LIGHTING, BuildConfig.BUNDLED_TEXTURES);
@@ -74,7 +74,12 @@ final class LaunchReview {
     static String resolution(Context context, int scale, boolean stretch) {
         return resolution(context, scale, stretch, false);
     }
-    static void show(Activity activity, SharedPreferences preferences, int currentScale,
+    static String[] modeNames() {
+        return new String[]{LauncherLanguage.text("智能（默认）","Smart (default)"),
+                LauncherLanguage.text("原味 3:2","Original 3:2"),
+                LauncherLanguage.text("自定义","Custom")};
+    }
+    static void show(Activity activity, SharedPreferences preferences, int currentMode, int currentScale,
                      boolean stretch, boolean fullframe, Confirm confirm) {
         LinearLayout body=new LinearLayout(activity);body.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(20*activity.getResources().getDisplayMetrics().density+.5f);
@@ -105,26 +110,43 @@ final class LaunchReview {
                 ? "HD版默认载入内置高清纹理；关闭后使用原版纹理，可降低显存和加载压力。"
                 : "普通版仅含原版纹理；高清纹理需使用 HD 安装包。"));
         body.addView(textureNote);
-        TextView scaleLabel=new TextView(activity);scaleLabel.setText(t("内部分辨率"));body.addView(scaleLabel);
+        TextView modeLabel=new TextView(activity);
+        modeLabel.setText(LauncherLanguage.text("分辨率模式","Resolution mode"));
+        body.addView(modeLabel);
+        Spinner mode=new Spinner(activity);
+        mode.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_spinner_dropdown_item,modeNames()));
+        mode.setSelection(currentMode);
+        body.addView(mode);
         Spinner scale=new Spinner(activity);
-        scale.setAdapter(new ArrayAdapter<String>(activity,android.R.layout.simple_spinner_dropdown_item,
-                new String[]{"1× · 480 × 320","2× · 960 × 640","3× · 1440 × 960","4× · 1920 × 1280",
-                        "5× · 2400 × 1600","6× · 2880 × 1920","7× · 3360 × 2240","8× · 3840 × 2560"}));
-        scale.setSelection(Math.max(0,Math.min(7,currentScale-1)));body.addView(scale);
-        TextView output=new TextView(activity);output.setText(resolution(activity,currentScale,stretch,fullframe));body.addView(output);
-        scale.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+        scale.setAdapter(new ArrayAdapter<>(activity,android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"1×","2×","3×","4×","5×","6×","7×","8×"}));
+        scale.setSelection(Math.max(0,Math.min(7,currentScale-1)));
+        body.addView(scale);
+        TextView output=new TextView(activity);
+        body.addView(output);
+        Runnable refresh = () -> {
+            ResolutionPolicy display = new ResolutionPolicy(mode.getSelectedItemPosition(),
+                    recommendedScale(activity, BuildConfig.BUNDLED_TEXTURES ? 8 : 3),
+                    scale.getSelectedItemPosition()+1, fullframe, stretch);
+            scale.setVisibility(display.mode == ResolutionPolicy.CUSTOM ? android.view.View.VISIBLE : android.view.View.GONE);
+            output.setText(resolution(activity,display.scale,display.stretch,display.fullFrame));
+        };
+        android.widget.AdapterView.OnItemSelectedListener changes=new android.widget.AdapterView.OnItemSelectedListener() {
             public void onItemSelected(android.widget.AdapterView<?> parent,android.view.View view,int position,long id) {
-                output.setText(resolution(activity,position+1,stretch,fullframe));
+                refresh.run();
             }
             public void onNothingSelected(android.widget.AdapterView<?> parent) { }
-        });
+        };
+        mode.setOnItemSelectedListener(changes);
+        scale.setOnItemSelectedListener(changes);
+        refresh.run();
         TextView languages=new TextView(activity);languages.setPadding(0,pad,0,0);
         languages.setText(t("自动模式优先使用手动选择的启动器语言，否则跟随系统。游戏菜单和高清文字使用同一语言。关闭高清文字后，游戏菜单仍保留所选语言。日语及其他未支持的语言使用英语。"));
         body.addView(languages);
         ScrollView scroll=new ScrollView(activity);scroll.addView(body);
         new AlertDialog.Builder(activity).setTitle(t("首次启动 · 画面设置复核")).setView(scroll)
                 .setNegativeButton(t("返回设置"),null)
-                .setPositiveButton(t("确认并启动"),(dialog,which)->confirm.accept(text.isChecked(),lighting.isChecked(),textures.isChecked(),scale.getSelectedItemPosition()+1,
+                .setPositiveButton(t("确认并启动"),(dialog,which)->confirm.accept(text.isChecked(),lighting.isChecked(),textures.isChecked(),mode.getSelectedItemPosition(),scale.getSelectedItemPosition()+1,
                         HdTextLanguage.codeAt(language.getSelectedItemPosition())))
                 .show();
     }
