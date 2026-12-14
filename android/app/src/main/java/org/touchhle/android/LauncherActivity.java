@@ -54,6 +54,7 @@ public class LauncherActivity extends Activity {
     static final String KEY_SCALE = "scale_hack";
     static final String KEY_RESOLUTION_MODE = "resolution_mode";
     static final String KEY_CAP = "fps_cap";
+    static final String KEY_MSAA = "msaa_samples";
     static final String KEY_STRETCH = "viewport_stretch";
     /** R7 automatic full-frame (default on): the guest frame follows the real
      *  drawable instead of the emulated 3:2 panel. Rollback is this key = false
@@ -151,6 +152,8 @@ public class LauncherActivity extends Activity {
     private int customScale;
     private boolean customFull, customStretch;
     private Button capButton;
+    private Button msaaButton;
+    private int msaaSamples;
     private Button stretchButton;
     private Button fsrButton;
     private Button aaButton;
@@ -223,6 +226,7 @@ public class LauncherActivity extends Activity {
         freshInstall = freshInstall && !prefs.contains(KEY_SCALE) && !prefs.contains(KEY_PRESET);
         scaleHack = prefs.getInt(KEY_SCALE, LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
         fpsCap = GameRefreshPolicy.cap(prefs.getAll().get(KEY_CAP));
+        msaaSamples = ResolutionPolicy.msaaSamples(prefs.getAll().get(KEY_MSAA));
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
         fullFrame = LaunchReview.fullFrame(prefs);
         resolutionMode = ResolutionPolicy.migrate(prefs.getInt(KEY_RESOLUTION_MODE, -1),
@@ -625,6 +629,7 @@ public class LauncherActivity extends Activity {
         primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
         qualityBlock.addView(primaryResolution);
         capButton = addCycleButton(qualityBlock, "", view -> chooseFrameLimit());
+        msaaButton = addCycleButton(qualityBlock, "", view -> chooseMsaa());
         CheckBox lightingToggle=addToggle(qualityBlock,L("高级光影"),
                 L("恢复护甲与环境反光、动态灯光等原生高档效果；普通版默认关闭，HD版默认开启。"),LaunchReview.lighting(prefs));
         lightingToggle.setOnCheckedChangeListener((button,checked)-> {
@@ -1206,6 +1211,29 @@ public class LauncherActivity extends Activity {
         return limit == 0 ? L("不限制") : limit + " FPS";
     }
 
+    private String msaaName(int samples) {
+        return samples == 1 ? LauncherLanguage.text("关闭", "Off") : samples + "×";
+    }
+
+    private void chooseMsaa() {
+        int[] levels = {1, 2, 4, 8};
+        String[] names = new String[levels.length];
+        int selected = 2;
+        for (int i = 0; i < levels.length; i++) {
+            names[i] = msaaName(levels[i]);
+            if (msaaSamples == levels[i]) selected = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(LauncherLanguage.text("多重采样抗锯齿（以设备支持为准）", "MSAA (subject to device support)"))
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (msaaSamples == levels[which]) return;
+                    msaaSamples = levels[which];
+                    updateChoiceLabels();
+                    saveCurrentSettings();
+                }).setNegativeButton(L("取消"), null).show();
+    }
+
     private void chooseFrameLimit() {
         int[] limits = GameRefreshPolicy.choices(fpsCap);
         String[] names = new String[limits.length];
@@ -1253,6 +1281,8 @@ public class LauncherActivity extends Activity {
         }
         scaleButton.setText(scaleText + "   ›");
 
+        msaaButton.setText(LauncherLanguage.text("多重采样抗锯齿", "Multisample anti-aliasing")
+                + "  " + msaaName(msaaSamples) + "   ›");
         capButton.setText(L("游戏帧率上限") + "  " + frameLimitName(fpsCap) + "   ›");
         stretchButton.setText((stretchViewport
                 ? L("画面比例：拉伸铺满（会变形）")
@@ -1554,6 +1584,7 @@ public class LauncherActivity extends Activity {
                 .putBoolean("custom_stretch", customStretch)
                 .putInt(KEY_SCALE, scaleHack)
                 .putInt(KEY_CAP, fpsCap)
+                .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretchViewport)
                 .putBoolean(KEY_FULLFRAME, fullFrame)
                 .putInt(KEY_FSR, fsrMode)
@@ -1725,6 +1756,8 @@ public class LauncherActivity extends Activity {
     }
 
     private void resetDefaults() {
+        fpsCap = GameRefreshPolicy.cap(null);
+        msaaSamples = ResolutionPolicy.msaaSamples(null);
         shadowBoostPercent = 0;
         tiltPulseEnabled = false;
         tiltPulseThresholdMilliG = TiltGestureSettings.DEFAULT_MILLI_G;
@@ -1851,6 +1884,7 @@ public class LauncherActivity extends Activity {
                 .putInt(KEY_TILT_COOLDOWN, tiltPulseCooldownMs)
                 .putInt(KEY_SCALE, scale)
                 .putInt(KEY_CAP, cap)
+                .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretch)
                 .putInt(KEY_FSR, fsr)
                 .putBoolean(KEY_AA, aa)
@@ -1892,6 +1926,7 @@ public class LauncherActivity extends Activity {
         intent.putExtra(KEY_FULLFRAME, !stretch && getIntent().getBooleanExtra(KEY_FULLFRAME,fullFrame));
         intent.putExtra("scale_hack", scale);
         intent.putExtra("fps_cap", cap);
+        intent.putExtra(KEY_MSAA, msaaSamples);
         intent.putExtra("viewport_stretch", stretch);
         intent.putExtra("present_fsr", fsr);
         intent.putExtra("aa", aa);

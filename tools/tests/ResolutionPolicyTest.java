@@ -3,6 +3,8 @@ package org.touchhle.android;
 public final class ResolutionPolicyTest {
     static void check(boolean value) { if (!value) throw new AssertionError(); }
     public static void main(String[] args) {
+        for (int samples : new int[]{1,2,4,8}) check(ResolutionPolicy.msaaSamples(samples) == samples);
+        for (Object bad : new Object[]{null, 0, -1, 7, 16, "8", false}) check(ResolutionPolicy.msaaSamples(bad) == 4);
         check(ResolutionPolicy.migrate(-1, false, false, 3, true, false) == 0);
         check(ResolutionPolicy.migrate(-1, true, true, 3, true, false) == 0);
         check(ResolutionPolicy.migrate(-1, true, false, 3, true, false) == 2);

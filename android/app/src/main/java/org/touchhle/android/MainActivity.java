@@ -980,7 +980,8 @@ public class MainActivity extends SDLActivity {
         // preset; compatibility mode only disables the opening projection fix
         // and lowers the guest screen scale.
         setEnv("TOUCHHLE_DS_DEPTH_SIZE", "24");
-        setEnv("TOUCHHLE_DS_MSAA", "4");
+        int msaa = ResolutionPolicy.msaaSamples(getIntent().getIntExtra(LauncherActivity.KEY_MSAA, 4));
+        setEnv("TOUCHHLE_DS_MSAA", Integer.toString(msaa));
         setEnv("TOUCHHLE_DS_MSAA_CLEAR_DEPTH", "1");
         unsetEnv("TOUCHHLE_DS_MSAA_PROBE");
         unsetEnv("TOUCHHLE_DS_MSAA_FBO_DEPTH");

@@ -6,6 +6,16 @@ final class ResolutionPolicy {
     final int mode, scale;
     final boolean fullFrame, stretch;
 
+    // Preserve the historic 4x request when loading existing profiles.
+    // 1 is the backend's single-sample (off) path.
+    static int msaaSamples(Object value) {
+        if (value instanceof Integer) {
+            int samples = (Integer) value;
+            if (samples == 1 || samples == 2 || samples == 4 || samples == 8) return samples;
+        }
+        return 4;
+    }
+
     static int migrate(int stored, boolean hadScale, boolean recommended, int scale,
                        boolean full, boolean stretch) {
         if (stored >= SMART && stored <= CUSTOM) return stored;
