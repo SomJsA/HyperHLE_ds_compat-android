@@ -518,22 +518,34 @@ public class MainActivity extends SDLActivity {
     // resume gate closed indefinitely, even after a game menu is dismissed.
     private final class GameSurface extends SDLSurface {
         private SurfaceHolder deferredHolder;
-        private int deferredFormat, deferredWidth, deferredHeight, deferredGeneration;
+        private Surface deferredSurface;
+        private int deferredFormat, deferredWidth, deferredHeight;
 
         GameSurface(Context context) {
             super(context);
         }
 
+        private void clearDeferred() {
+            deferredHolder = null;
+            deferredSurface = null;
+        }
+
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            clearDeferred();
+            super.surfaceCreated(holder);
+        }
+
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            deferredHolder = null;
+            clearDeferred();
             super.surfaceChanged(holder, format, width, height);
             if (!mIsSurfaceReady && width > height && height > 0 && holder.getSurface().isValid()) {
                 deferredHolder = holder;
                 deferredFormat = format;
                 deferredWidth = width;
                 deferredHeight = height;
-                deferredGeneration = holder.getSurface().getGenerationId();
+                deferredSurface = holder.getSurface();
                 Log.i(TAG, "[DSsurface] deferred landscape " + width + "x" + height
                         + " requested=" + getRequestedOrientation());
                 post(this::retryDeferredLandscape);
@@ -542,7 +554,7 @@ public class MainActivity extends SDLActivity {
 
         @Override
         public void surfaceDestroyed(SurfaceHolder holder) {
-            deferredHolder = null;
+            clearDeferred();
             super.surfaceDestroyed(holder);
         }
 
@@ -552,7 +564,7 @@ public class MainActivity extends SDLActivity {
                     || !activityResumed || manualPause || !hasWindowFocus()
                     || isFinishing() || isDestroyed() || !isAttachedToWindow()) return;
             Surface surface = holder.getSurface();
-            if (!surface.isValid() || surface.getGenerationId() != deferredGeneration) return;
+            if (surface != deferredSurface || !surface.isValid()) return;
             android.graphics.Rect frame = holder.getSurfaceFrame();
             if (frame.width() != deferredWidth || frame.height() != deferredHeight) return;
             int orientation = getRequestedOrientation();
@@ -562,7 +574,7 @@ public class MainActivity extends SDLActivity {
 
             // Let SDL validate the same live surface and apply its normal focus,
             // lifecycle and semaphore checks. Never force readiness or nativeResume.
-            deferredHolder = null;
+            clearDeferred();
             super.surfaceChanged(holder, deferredFormat, deferredWidth, deferredHeight);
             Log.i(TAG, "[DSsurface] retried landscape ready=" + mIsSurfaceReady);
         }
