@@ -53,9 +53,9 @@ fn suppress(env: &mut Environment, desired: bool) -> bool {
 }
 
 pub(crate) fn observe(env: &mut Environment) {
-    if std::env::var_os("TOUCHHLE_DS_SUBTITLE_OVERLAY").is_none() {
-        return;
-    }
+    // Android Back pauses the same native HUD with either subtitle renderer.
+    // Track ownership before the manual pause, even with stock subtitles.
+    let overlay = std::env::var_os("TOUCHHLE_DS_SUBTITLE_OVERLAY").is_some();
     if !env.framework_state.opengles.ds_subtitle.checked {
         if !env
             .bundle
@@ -70,8 +70,8 @@ pub(crate) fn observe(env: &mut Environment) {
         state.checked = true;
         state.supported = supported;
         echo!(
-            "[DSsubtitle-hook] supported={} entries=original-unreviewed",
-            supported
+            "[DSsubtitle-hook] supported={} entries=original-unreviewed overlay={}",
+            supported, overlay
         );
     }
     if !env.framework_state.opengles.ds_subtitle.supported {
@@ -99,6 +99,10 @@ pub(crate) fn observe(env: &mut Environment) {
             env.mem.free(event);
             echo!("[DScaption-menu] continue native HUD {}->{}",hud_state,word(env,hud.saturating_add(0x234)).unwrap_or(u32::MAX));
         }
+    }
+    // Leave the guest caption track and draw sites untouched in stock mode.
+    if !overlay {
+        return;
     }
     let track = if world >= 0x1000 {
         word(env, hud.saturating_add(0x1220)).unwrap_or(0)

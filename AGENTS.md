@@ -26,7 +26,7 @@
 
 ## 不可回退的契约
 
-- 原版/已验收 IPA、存档和发布件不可覆盖。原 IPA + 运行时只读 SBIN 挂载是正式模型。生成派生 IPA 仍需用户明确确认；普通构建、检查不得调用旧 IPA 重打包脚本。
+- 原版/已验收 IPA、存档和发布件不可覆盖。原 IPA + 运行时只读 SBIN 挂载是正式模型。普通构建、检查不得调用旧 IPA 重打包脚本。
 - 当前默认样式源是 `src/ds_overlay_default.json`，Android asset 副本必须匹配。`tools/overlay-studio/default-style.json` 是历史工作台预设，不可直接部署作正式默认。字号以 PC 为准：**“目标：”标题18，正文独立适配**；章节和字幕的布局、字体度量也须比对，不能只比较字号数值。保留用户显式设置。
 - 台账导入后同时核验996键的 native SBIN/JSON、占位符、章节藏头、字体、文本修正清单。`CREDITS` 是信用点，`credits_list` 是制作名单。不得只改 JSON。
 - 默认键鼠 Ctrl/G/B 定位，手柄 L3 转身、R3 定位。教程与重绑定来自实际动作语义；不要把 canonical dispatch 表误当物理默认。至少验证一次非默认绑定。
