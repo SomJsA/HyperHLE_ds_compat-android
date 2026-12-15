@@ -466,7 +466,7 @@ public class LauncherActivity extends Activity {
                 ScrollView.LayoutParams.WRAP_CONTENT));
 
         content.addView(text(L("00 关于"), 18, COLOR_ACCENT, true));
-        TextView eyebrow = text("R8  /  ANDROID  /  1.3.34", 11, COLOR_ACCENT, true);
+        TextView eyebrow = text(BuildConfig.VERSION_NAME + "  /  ANDROID  /  1.3.34", 11, COLOR_ACCENT, true);
         eyebrow.setLetterSpacing(0.22f);
         eyebrow.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         content.addView(eyebrow);
@@ -1048,7 +1048,7 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         saveStatusParams.bottomMargin = dp(8);
         saveBlock.addView(saveImportStatus, saveStatusParams);
-        Button editor = button(L("存档编辑与内购编辑 · 上下合并"), false);
+        Button editor = button(L("存档编辑与内购模块"), false);
         editor.setOnClickListener(v -> SaveEditorDialog.show(this));
         saveBlock.addView(editor, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)));
         Button restoreBackup = button(L("恢复自动备份"), false);
@@ -1138,7 +1138,7 @@ public class LauncherActivity extends Activity {
         brandSub.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         brandSub.setPadding(0, dp(2), 0, dp(5));
         rail.addView(brandSub);
-        TextView brandName = text("R8  /  Android", 13, COLOR_MUTED, false);
+        TextView brandName = text(BuildConfig.VERSION_NAME + "  /  Android", 13, COLOR_MUTED, false);
         brandName.setPadding(0, 0, 0, dp(22));
         rail.addView(brandName);
 

@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** One-page editor: story-save fields above, shared in-app-purchase fields below. */
+/** Single-slot fields and shared module switches are edited separately. */
 final class SaveEditorDialog {
     static void show(Activity activity) {
         LauncherLanguage.initialize(activity);
@@ -39,11 +39,12 @@ final class SaveEditorDialog {
         EditText burstAlt = number(activity, LauncherLanguage.text("大脉冲副模式（0–1）"), panel);
         TextView saveWarning = label(activity, LauncherLanguage.text("修改过的字段会同步到本档案的当前进度和关卡起点；缺少字段的旧档案不会强行合成。请先导出三槽位 ZIP，数值含义仍在核对，错误值可能损坏存档。"), panel);
 
-        label(activity, LauncherLanguage.text("内购插件（上半区）"), panel);
-        CheckBox attack = toggle(activity, LauncherLanguage.text("攻击增强（attack）"), panel);
-        CheckBox defense = toggle(activity, LauncherLanguage.text("防御增强（defense）"), panel);
-        CheckBox loot = toggle(activity, LauncherLanguage.text("资源增强（loot）"), panel);
-        TextView settingsWarning = label(activity, LauncherLanguage.text("共享 settings.sb 的三个开关。若旧存档缺少字段，保存时会补齐结构；写入前自动备份。"), panel);
+        label(activity, LauncherLanguage.text("内购模块 · 三档共享", "Bonus modules · All three slots"), panel);
+        CheckBox attack = toggle(activity, SaveSettingsDialog.damageLabel(), panel);
+        CheckBox defense = toggle(activity, SaveSettingsDialog.armorLabel(), panel);
+        CheckBox loot = toggle(activity, SaveSettingsDialog.creditLabel(), panel);
+        label(activity, SaveSettingsDialog.moduleHelp(), panel);
+        TextView settingsWarning = label(activity, "", panel);
         label(activity, LauncherLanguage.text("全部可编辑项（下半区）"), panel);
         label(activity, LauncherLanguage.text("护甲等级"), panel);
         Spinner armor = armorSpinner(activity, panel);
@@ -51,7 +52,7 @@ final class SaveEditorDialog {
         TextView fullFieldsStatus = label(activity, LauncherLanguage.text("读取档案后显示本档可编辑的生命、升级、武器、设置和周目字段；不存在的字段不会被合成。"), panel);
 
         ScrollView scroll = new ScrollView(activity); scroll.addView(panel);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(LauncherLanguage.text("存档编辑与内购编辑"))
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(LauncherLanguage.text("存档编辑与内购模块"))
                 .setView(scroll).setNegativeButton(LauncherLanguage.text("关闭"), null).setPositiveButton(LauncherLanguage.text("备份并保存"), null).create();
         panel.setFocusableInTouchMode(true); panel.requestFocus();
         dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
@@ -97,9 +98,11 @@ final class SaveEditorDialog {
                             }
                             fullFieldsStatus.setText(fields.isEmpty() ? LauncherLanguage.text("本档没有可显示的额外可编辑字段；上方专项字段仍可编辑。") : LauncherLanguage.text("下方已列出 ") + fields.size() + LauncherLanguage.text(" 个可编辑字段；只写入你实际改动的字段。备份覆盖整个 Documents。") );
                             pluginLoaded[0] = settings != null || available[0] != 0 || !fields.isEmpty(); loading[0] = false; save.setEnabled(pluginLoaded[0]);
-                            settingsWarning.setText(settings == null ? LauncherLanguage.text("无法读取共享设置：") + snapshot.settingsError : settings.complete ? LauncherLanguage.text("共享 settings.sb：字段完整。") : LauncherLanguage.text("共享 settings.sb：缺少字段：") + settings.missing + LauncherLanguage.text("；保存时会补齐。"));
+                            settingsWarning.setText(settings == null
+                                    ? LauncherLanguage.text("无法读取共享设置，请先进游戏保存一次再重试。", "Cannot read shared settings. Save in the game once, then retry.") + " " + snapshot.settingsError
+                                    : SaveSettingsDialog.moduleStatus(settings.complete));
                             status.setText(LauncherLanguage.text("已读取档案 ") + id + (value == null ? "\n" + LauncherLanguage.text("剧情进度不可用：") + snapshot.storyError : ""));
-                            saveWarning.setText(available[0] == 63 ? LauncherLanguage.text("修改过的字段会同步到本档案的当前进度和关卡起点；请先导出三槽位 ZIP，数值含义仍在核对，错误值可能损坏存档。") : LauncherLanguage.text("灰色字段尚未在此存档中生成；继续游戏并保存后可再读取。现有字段和共享内购设置可独立修改，不会合成缺失的剧情字段。"));
+                            saveWarning.setText(available[0] == 63 ? LauncherLanguage.text("修改过的字段会同步到本档案的当前进度和关卡起点；请先导出三槽位 ZIP，数值含义仍在核对，错误值可能损坏存档。") : LauncherLanguage.text("灰色字段尚未在此存档中生成；继续游戏并保存后可再读取。现有字段和共享内购模块可独立修改，不会合成缺失的剧情字段。"));
                             setAvailable(credits, nodes, armor, burstAvailable, burstClip, burstAlt, attack, defense, loot, available[0], settingsLoaded[0]); setFieldsEnabled(fullInputs, true);
                         });
                     } catch (Exception error) {
@@ -144,7 +147,9 @@ final class SaveEditorDialog {
                             if (backups.length() > 0) backups.append("\n"); backups.append(LauncherLanguage.text("共享设置：")).append(backup.getName());
                         }
                         activity.runOnUiThread(() -> {
-                            status.setText(LauncherLanguage.text("已保存档案 ") + (slot + 1) + LauncherLanguage.text(" 和内购设置。\n备份：") + backups); loading[0] = false; save.setEnabled(true);
+                            if (writePlugins) settingsWarning.setText(SaveSettingsDialog.moduleStatus(true));
+                            status.setText(LauncherLanguage.text("已保存更改。备份文件\n", "Changes saved. Backup files\n") + backups);
+                            loading[0] = false; save.setEnabled(true);
                             loaded[0] = money; loaded[1] = count; loaded[2] = rig; loaded[3] = writeBurstAvailable ? 1 : 0; loaded[4] = clip; loaded[5] = alt;
                             loadedPlugins[0] = writeAttack; loadedPlugins[1] = writeDefense; loadedPlugins[2] = writeLoot; loadedFull.putAll(writeFull); setAvailable(credits, nodes, armor, burstAvailable, burstClip, burstAlt, attack, defense, loot, available[0], settingsLoaded[0]); setFieldsEnabled(fullInputs, true);
                         });
