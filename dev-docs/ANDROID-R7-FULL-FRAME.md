@@ -29,7 +29,7 @@
 5. `src/ds_startup_report.rs`：新增 `display` 段，记录 drawable、guest frame、viewport、旋转、insets、安全区、呈现路径与 fullframe 状态；drawable 变化时重写，所以文件描述最近一次真实呈现。
 6. Java：
    - `DisplayFrameGeometry`（无 `android.*` 依赖，纯 Java）：与 Rust 相同的公式，供启动器读数与安全区使用，`tools/tests/DisplayFrameGeometryTest.java` 逐项钉住共享用例。
-   - `MainActivity`：`configureDisplayFrame()` 在原生线程启动前读取真实 drawable（`getRealMetrics`，横屏序）与 cutout 安全区（`Display.getCutout()`，API28+），写 `TOUCHHLE_DS_FULLFRAME`、`TOUCHHLE_DS_FULLFRAME_DRAWABLE`、`TOUCHHLE_DS_SAFE_INSETS`；`applySafeArea()` 在每次沉浸模式通过后用 `getRootWindowInsets()`（API30+ 合并 systemBars+displayCutout）更新 **宿主绘制控件**（章节/教程/任务/字幕面板、FPS 读数、翻转确认按钮）的位置。
+   - `MainActivity.configureDisplayFrame()` 在原生线程启动前读取横屏序的真实 drawable，写入 `TOUCHHLE_DS_FULLFRAME`、`TOUCHHLE_DS_FULLFRAME_DRAWABLE` 和 `TOUCHHLE_DS_SAFE_INSETS`。`DisplaySafeArea` 在 API 28 通过 `WindowInsets.getDisplayCutout()` 读取安全区，API 29 起才能用 `Display.getCutout()`。Android 9 首次沉浸时窗口可能尚未挂载，此时使用零边距，后续沉浸和旋转重新读取。API 28–29 逐边合并系统栏与缺口，API 30 起由 `WindowInsets.getInsets()` 合并。安全区只约束宿主绘制的章节、教程、任务、字幕、FPS 和翻转按钮。
    - `ChapterOverlayView`：新增 `fullframe`，全画幅时面板用整个安全区而不是居中 3:2；关闭时保持原有 3:2/拉伸构图。
    - `LauncherActivity`/`LaunchReview`：新增“全画幅：自动 / 关闭”循环按钮（默认自动，持久化 `fullframe`，与“拉伸铺满”互斥）；分辨率摘要按实际 drawable 报告内部渲染与游戏视区。
 

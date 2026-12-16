@@ -21,8 +21,8 @@ def touchHleScaleHack = (project.findProperty('touchHleScaleHack') ?: '2').toStr
 def touchHleBundledTextures = (project.findProperty('touchHleBundledTextures') ?: 'false').toBoolean()
 def touchHleTextureScale = (project.findProperty('touchHleTextureScale') ?: '0').toString().toInteger()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
-def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261215-r8.2').toString()
-def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '8').toString().toInteger()
+def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261216-r8.2.float').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '9').toString().toInteger()
 if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
     throw new GradleException('Invalid Android version code')
 }
@@ -111,7 +111,7 @@ android {
         versionCode touchHleVersionCode
         // Android Settings and the launcher footer share VERSION_NAME.
         // RELEASE_TAG keeps the full GitHub tag for update checks.
-        def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*)$/)
+        def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*(?:[.]float)?)$/)
         versionName = releaseVersion.matches()
                 ? 'R' + releaseVersion.group(1)
                 : join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')

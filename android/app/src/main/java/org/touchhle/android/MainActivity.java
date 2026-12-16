@@ -270,53 +270,6 @@ public class MainActivity extends SDLActivity {
     }
 
     /**
-     * Display-cutout safe insets in physical pixels, in the current rotation.
-     *
-     * <p>Available before the window is attached (which is when the native
-     * thread starts), unlike {@code getRootWindowInsets()}. API 27 and older
-     * report no cutout, which is correct for those devices.
-     */
-    private int[] cutoutSafeInsets() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            return new int[]{0, 0, 0, 0};
-        }
-        WindowManager manager = getWindowManager();
-        Display display = manager == null ? null : manager.getDefaultDisplay();
-        if (display == null) {
-            return new int[]{0, 0, 0, 0};
-        }
-        android.view.DisplayCutout cutout = display.getCutout();
-        if (cutout == null) {
-            return new int[]{0, 0, 0, 0};
-        }
-        return new int[]{cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
-                cutout.getSafeInsetRight(), cutout.getSafeInsetBottom()};
-    }
-
-    /**
-     * Live safe-area insets of the attached window, falling back to the launch
-     * cutout measurement. API 30+ combines system bars, cutout and hinge, so a
-     * foldable's seam and a transient bar are both honoured.
-     */
-    private int[] liveSafeInsets() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return cutoutSafeInsets();
-        }
-        View decor = getWindow().getDecorView();
-        WindowInsets insets = decor.getRootWindowInsets();
-        if (insets == null) {
-            return cutoutSafeInsets();
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.graphics.Insets combined = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            return new int[]{combined.left, combined.top, combined.right, combined.bottom};
-        }
-        return new int[]{insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom()};
-    }
-
-    /**
      * Hand the measured drawable and safe area to the native presenter before
      * the guest starts.
      *
@@ -337,7 +290,7 @@ public class MainActivity extends SDLActivity {
             fullFrame = false;
         }
         int[] drawable = measuredDrawable();
-        int[] insets = cutoutSafeInsets();
+        int[] insets = DisplaySafeArea.launch(getWindow().peekDecorView(), getWindowManager());
         safeInsets = insets;
         if (fullFrame) {
             setEnv("TOUCHHLE_DS_FULLFRAME", "1");
@@ -822,7 +775,7 @@ public class MainActivity extends SDLActivity {
         // Re-read the live safe area after every immersive-mode pass: rotation
         // between the two landscape sides moves the cutout, and API 30+ reports
         // a foldable hinge here too.
-        int[] insets = liveSafeInsets();
+        int[] insets = DisplaySafeArea.live(decor, getWindowManager());
         applySafeArea(insets[0], insets[1], insets[2], insets[3]);
     }
     private static final String BUNDLED_IPA_ASSET = "touchHLE_bundled/DeadSpace.ipa";
@@ -1265,6 +1218,8 @@ public class MainActivity extends SDLActivity {
         int shadowBoostPercent = Math.max(0, Math.min(100, getIntent().getIntExtra("shadow_boost", 0)));
         setEnv("TOUCHHLE_DS_SHADOW_BOOST", String.format(Locale.US, "%.2f", shadowBoostPercent / 100.0));
         Log.i(TAG, "Deprecated shadow visibility experiment: " + shadowBoostPercent + "%");
+        // The runtime verifies the original code and calibrates each entry before use.
+        setEnv("TOUCHHLE_DS_SKIN_MATH", "host");
         applyDiagnosticEnvOverrides(getIntent().getStringExtra("diagnostic_env"));
         // The native settings.sb read view and --preferred-languages must
         // match the snapshot even when every HD component is disabled.

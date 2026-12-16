@@ -10,6 +10,7 @@
 
 pub mod app_picker;
 mod ds_carrie_patch;
+pub(crate) mod ds_stall;
 mod mutex;
 mod nullable_box;
 
@@ -2438,7 +2439,7 @@ impl Environment {
                                 host_sem.value
                             );
                             host_sem.value -= 1;
-                            host_sem.waiting.remove(&self.current_thread);
+                            host_sem.waiting.remove(&thread_id);
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;
                         }
