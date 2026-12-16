@@ -198,8 +198,8 @@ public class LauncherActivity extends Activity {
     public void onBackPressed() {
         new AlertDialog.Builder(this)
                 .setTitle(L("离开启动器？"))
-                .setMessage(L("当前没有运行中的游戏。返回桌面后，游戏不会自行退出。"))
-                .setPositiveButton(L("返回桌面"), (d, which) -> finish())
+                .setMessage(L("关闭启动器后，如果游戏仍在运行，你会回到游戏。要结束游戏，请在游戏内退出。"))
+                .setPositiveButton(L("关闭启动器"), (d, which) -> finish())
                 .setNegativeButton(L("取消"), null)
                 .show();
     }
