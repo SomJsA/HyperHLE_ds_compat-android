@@ -1843,9 +1843,8 @@ fn glScissor(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height: 
     // already have the exact dimensions the guest requested (Dead Space's
     // pickup popup is one example). Scaling their scissor box makes the game
     // render only into the lower-left 1/scale_hack² of the offscreen texture.
-    let factor = scale_hack_for_current_framebuffer(env);
-    let (x, y) = (x * factor, y * factor);
-    let (width, height) = (width * factor, height * factor);
+    let q = drawable_quarters_for_current_framebuffer(env);
+    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Scissor(x, y, width, height)
     })
@@ -1919,9 +1918,8 @@ fn glViewport(env: &mut Environment, x: GLint, y: GLint, width: GLsizei, height:
     // See glScissor above. Applying scale-hack to an offscreen viewport makes
     // layout-generated UI textures contain only their lower-left quadrant,
     // even though the render target itself is correctly sized.
-    let factor = scale_hack_for_current_framebuffer(env);
-    let (x, y) = (x * factor, y * factor);
-    let (width, height) = (width * factor, height * factor);
+    let q = drawable_quarters_for_current_framebuffer(env);
+    let (x, y, width, height) = super::sampling::rect(x, y, width, height, q);
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.Viewport(x, y, width, height)
     })
@@ -2527,8 +2525,7 @@ fn glRenderbufferStorageMultisampleAPPLE(
 ) {
     // Apply --scale-hack so an MSAA renderbuffer matches the size of the
     // single-sample one it'll be resolved into.
-    let factor = env.options.scale_hack.get() as GLsizei;
-    let (width, height) = (width * factor, height * factor);
+    let (_, _, width, height) = super::sampling::rect(0, 0, width, height, drawable_scale_quarters(env));
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         gles.RenderbufferStorageMultisampleAPPLE(target, samples, internalformat, width, height)
     })
@@ -7274,9 +7271,18 @@ fn drawable_fbo_of_current_ctx(env: &mut Environment) -> Option<GLuint> {
 /// offscreen framebuffers. Offscreen render targets are allocated at their
 /// requested pixel size; multiplying their viewport/scissor would clip layout
 /// output and render-to-texture effects.
-fn scale_hack_for_current_framebuffer(env: &mut Environment) -> GLsizei {
-    let scale = env.options.scale_hack.get() as GLsizei;
-    if scale <= 1
+fn drawable_scale_quarters(env: &mut Environment) -> GLsizei {
+    let tid = env.current_thread;
+    let state = &mut env.framework_state.opengles;
+    let ctx = (*state.current_ctx_for_thread(tid)).or(*state.current_ctx_for_thread(0));
+    let quarters = ctx.map(|id| env.objc.borrow::<EAGLContextHostObject>(id).render_quarters)
+        .unwrap_or(super::sampling::BASE);
+    (env.options.scale_hack.get() as GLsizei).saturating_mul(quarters)
+}
+
+fn drawable_quarters_for_current_framebuffer(env: &mut Environment) -> GLsizei {
+    let scale = drawable_scale_quarters(env);
+    if scale <= super::sampling::BASE
         || env
             .framework_state
             .opengles
@@ -7295,7 +7301,7 @@ fn scale_hack_for_current_framebuffer(env: &mut Environment) -> GLsizei {
         if framebuffer == 0 || drawable_fbo == Some(framebuffer) {
             scale
         } else {
-            1
+            super::sampling::BASE
         }
     })
 }

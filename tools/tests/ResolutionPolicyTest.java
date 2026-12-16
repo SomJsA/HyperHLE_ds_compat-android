@@ -3,7 +3,15 @@ package org.touchhle.android;
 public final class ResolutionPolicyTest {
     static void check(boolean value) { if (!value) throw new AssertionError(); }
     public static void main(String[] args) {
-        for (int samples : new int[]{1,2,4,8}) check(ResolutionPolicy.msaaSamples(samples) == samples);
+        for (int saved : new int[]{1, 2, 4, 8}) {
+            check(ResolutionPolicy.launchMsaa(saved, false) == 1);
+            check(ResolutionPolicy.launchMsaa(saved, true) == Math.min(saved, 4));
+            check(ResolutionPolicy.launchMsaa(saved, false) == 1);
+        }
+        for (int percent : new int[]{100,125,150,175,200}) check(ResolutionPolicy.renderPercent(percent) == percent);
+        for (Object bad : new Object[]{null, 0, 1, 115, 225, "125", false}) check(ResolutionPolicy.renderPercent(bad) == 100);
+        check(ResolutionPolicy.msaaSamples(8) == 4);
+        for (int samples : new int[]{1,2,4}) check(ResolutionPolicy.msaaSamples(samples) == samples);
         for (Object bad : new Object[]{null, 0, -1, 7, 16, "8", false}) check(ResolutionPolicy.msaaSamples(bad) == 4);
         check(ResolutionPolicy.migrate(-1, false, false, 3, true, false) == 0);
         check(ResolutionPolicy.migrate(-1, true, true, 3, true, false) == 0);

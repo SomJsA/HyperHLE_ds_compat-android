@@ -838,7 +838,13 @@ public class MainActivity extends SDLActivity {
                 boolean gpuPresentCopy = getIntent().getBooleanExtra("gpu_present_copy", false);
                 boolean bundledTextures = getIntent().getBooleanExtra("bundled_textures", BuildConfig.BUNDLED_TEXTURES);
                 File bundledTextureDir = null;
-                if (bundledTextures && BuildConfig.BUNDLED_TEXTURES) {
+                int markerTier = getIntent().getIntExtra(MarkerTextures.KEY, 0);
+                if (markerTier != 0) {
+                    bundledTextureDir = MarkerTextures.tier(getFilesDir(), markerTier);
+                    if (bundledTextureDir == null) throw new IOException(LauncherLanguage.text(
+                            "纹理不完整。请选择原版或重新导入 vandal.marker。", "Textures missing. Choose Original or re-import vandal.marker."));
+                    android.util.Log.i("touchHLE", "[DSmarker] tier=" + markerTier);
+                } else if (bundledTextures && BuildConfig.BUNDLED_TEXTURES) {
                     bundledTextureDir = ensureBundledTexturesCopied();
                 }
                 int fsrMode = getIntent().getIntExtra("present_fsr", 0);
@@ -964,8 +970,9 @@ public class MainActivity extends SDLActivity {
             boolean fsr3FgSynthetic, boolean fsr3FgProbe, File bundledTextureDir) {
         setEnv("TOUCHHLE_DS_ANDROID_GAMEPAD", GamepadBindings.serialize(
                 GamepadBindings.parse(getIntent().getStringExtra(GamepadBindings.KEY))));
-        setEnv("TOUCHHLE_DS_NATIVE_EFFECTS",getIntent().getBooleanExtra("advanced_lighting",
-                LaunchReview.lighting(getSharedPreferences(LauncherActivity.PREFS,MODE_PRIVATE))) ? "1" : "0");
+        boolean useAdvancedLighting = getIntent().getBooleanExtra(LaunchReview.LIGHTING,
+                LaunchReview.lighting(getSharedPreferences(LauncherActivity.PREFS,MODE_PRIVATE)));
+        setEnv("TOUCHHLE_DS_NATIVE_EFFECTS", useAdvancedLighting ? "1" : "0");
         File base = getExternalFilesDir(null);
         if (base == null) {
             base = getFilesDir();
@@ -1016,8 +1023,13 @@ public class MainActivity extends SDLActivity {
         // preset; compatibility mode only disables the opening projection fix
         // and lowers the guest screen scale.
         setEnv("TOUCHHLE_DS_DEPTH_SIZE", "24");
+        setEnv("TOUCHHLE_DS_SUPERSAMPLE", Integer.toString(ResolutionPolicy.renderPercent(
+                getIntent().getIntExtra(LauncherActivity.KEY_SUPERSAMPLE, 100))));
         int msaa = ResolutionPolicy.msaaSamples(getIntent().getIntExtra(LauncherActivity.KEY_MSAA, 4));
-        setEnv("TOUCHHLE_DS_MSAA", Integer.toString(msaa));
+        int launchSamples = ResolutionPolicy.launchMsaa(msaa, useAdvancedLighting);
+        android.util.Log.i("DSmsaa", "lighting=" + useAdvancedLighting
+                + " saved=" + msaa + " requested=" + launchSamples);
+        setEnv("TOUCHHLE_DS_MSAA", Integer.toString(launchSamples));
         setEnv("TOUCHHLE_DS_MSAA_CLEAR_DEPTH", "1");
         unsetEnv("TOUCHHLE_DS_MSAA_PROBE");
         unsetEnv("TOUCHHLE_DS_MSAA_FBO_DEPTH");

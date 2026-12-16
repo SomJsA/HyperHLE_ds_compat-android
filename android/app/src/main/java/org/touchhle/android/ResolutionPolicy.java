@@ -11,9 +11,21 @@ final class ResolutionPolicy {
     static int msaaSamples(Object value) {
         if (value instanceof Integer) {
             int samples = (Integer) value;
-            if (samples == 1 || samples == 2 || samples == 4 || samples == 8) return samples;
+            if (samples == 1 || samples == 2 || samples == 4) return samples;
         }
         return 4;
+    }
+
+    // The native Android ES 1.1 backend can only allocate a single-sample
+    // drawable. Preserve the ES2 preference while playing with basic lighting.
+    static int launchMsaa(int preference, boolean advancedLighting) {
+        return advancedLighting ? msaaSamples(preference) : 1;
+    }
+
+    static int renderPercent(Object value) {
+        if (!(value instanceof Integer)) return 100;
+        int n = (Integer)value;
+        return n >= 100 && n <= 200 && n % 25 == 0 ? n : 100;
     }
 
     static int migrate(int stored, boolean hadScale, boolean recommended, int scale,

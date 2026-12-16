@@ -12,6 +12,7 @@
 mod eagl;
 pub(crate) use eagl::shader_opening_fog_range;
 mod gles_guest;
+mod sampling;
 
 use touchHLE_gl_bindings::gles11::types::GLenum;
 

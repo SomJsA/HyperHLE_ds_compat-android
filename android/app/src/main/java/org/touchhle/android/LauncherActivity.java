@@ -54,6 +54,7 @@ public class LauncherActivity extends Activity {
     static final String KEY_SCALE = "scale_hack";
     static final String KEY_RESOLUTION_MODE = "resolution_mode";
     static final String KEY_CAP = "fps_cap";
+    static final String KEY_SUPERSAMPLE = "supersample";
     static final String KEY_MSAA = "msaa_samples";
     static final String KEY_STRETCH = "viewport_stretch";
     /** R7 automatic full-frame (default on): the guest frame follows the real
@@ -123,7 +124,9 @@ public class LauncherActivity extends Activity {
     private CheckBox fastPresentToggle;
     private CheckBox skipReadbackToggle;
     private CheckBox gpuCopyToggle;
-    private CheckBox textureToggle;
+    private Button textureSource;
+    private int markerTier;
+    private static final int REQUEST_MARKER = 85;
     private CheckBox fsr3AhbToggle;
     private CheckBox fsr3ForceToggle;
     private CheckBox fsr3FgToggle;
@@ -153,7 +156,11 @@ public class LauncherActivity extends Activity {
     private boolean customFull, customStretch;
     private Button capButton;
     private Button msaaButton;
+    private CheckBox lightingToggle;
     private int msaaSamples;
+    private Button supersampleButton;
+    private int renderPercent;
+    private static final int[] RENDER_STEPS = {100, 125, 150, 175, 200};
     private Button stretchButton;
     private Button fsrButton;
     private Button aaButton;
@@ -226,6 +233,7 @@ public class LauncherActivity extends Activity {
         freshInstall = freshInstall && !prefs.contains(KEY_SCALE) && !prefs.contains(KEY_PRESET);
         scaleHack = prefs.getInt(KEY_SCALE, LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
         fpsCap = GameRefreshPolicy.cap(prefs.getAll().get(KEY_CAP));
+        renderPercent = ResolutionPolicy.renderPercent(prefs.getAll().get(KEY_SUPERSAMPLE));
         msaaSamples = ResolutionPolicy.msaaSamples(prefs.getAll().get(KEY_MSAA));
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
         fullFrame = LaunchReview.fullFrame(prefs);
@@ -254,7 +262,9 @@ public class LauncherActivity extends Activity {
         fastPresent = prefs.getBoolean(KEY_FAST_PRESENT, true);
         skipReadback = prefs.getBoolean(KEY_SKIP_READBACK, true);
         gpuPresentCopy = prefs.getBoolean(KEY_GPU_COPY, true);
-        bundledTextures = prefs.getBoolean(KEY_TEXTURES, BuildConfig.BUNDLED_TEXTURES);
+        bundledTextures = BuildConfig.BUNDLED_TEXTURES && prefs.getBoolean(KEY_TEXTURES, true);
+        markerTier = prefs.getInt(MarkerTextures.KEY, 0);
+        if (MarkerTextures.tier(getFilesDir(), markerTier) == null) markerTier = 0;
         fsr3AhbEnabled = prefs.getBoolean(KEY_FSR3_AHB, false);
         fsr3ForceEnabled = prefs.getBoolean(KEY_FSR3_FORCE, false);
         fsr3FgEnabled = false;
@@ -319,6 +329,7 @@ public class LauncherActivity extends Activity {
         setContentView(buildUi());
         applyImmersiveMode();
         getWindow().getDecorView().post(this::applyImmersiveMode);
+        getWindow().getDecorView().post(() -> showGraphicsGuide(true));
         if (BuildConfig.SAVE_LAB && launchIntent.getBooleanExtra("save_lab_import", false)) {
             runSaveLabImportProbe();
         }
@@ -350,6 +361,10 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_MARKER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) importMarker(data.getData());
+            return;
+        }
         if (requestCode != REQUEST_IMPORT_SAVE_ZIP && requestCode != REQUEST_EXPORT_SAVE_ZIP) {
             return;
         }
@@ -629,11 +644,17 @@ public class LauncherActivity extends Activity {
         primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
         qualityBlock.addView(primaryResolution);
         capButton = addCycleButton(qualityBlock, "", view -> chooseFrameLimit());
+        Button guide = addCycleButton(qualityBlock, "", v -> showGraphicsGuide(false));
+        guide.setText(LauncherLanguage.text("查看画质说明", "Graphics guide") + "   ›");
+        textureSource = addCycleButton(qualityBlock, "", v -> chooseTextures());
+        supersampleButton = addCycleButton(qualityBlock, "", view -> chooseSupersampling());
         msaaButton = addCycleButton(qualityBlock, "", view -> chooseMsaa());
-        CheckBox lightingToggle=addToggle(qualityBlock,L("高级光影"),
+        lightingToggle=addToggle(qualityBlock,L("高级光影"),
                 L("恢复护甲与环境反光、动态灯光等原生高档效果；普通版默认关闭，HD版默认开启。"),LaunchReview.lighting(prefs));
         lightingToggle.setOnCheckedChangeListener((button,checked)-> {
-            prefs.edit().putBoolean(LaunchReview.LIGHTING,checked).apply();saveCurrentSettings();
+            prefs.edit().putBoolean(LaunchReview.LIGHTING,checked).apply();
+            updateMsaaLabel();
+            saveCurrentSettings();
         });
         TextView languageNote=text(L("可选中文、English、法语、德语、意大利语、韩语和西班牙语；日语原包只有占位文本，使用 English 回退。启动时同步原生语言；关闭高清文字组件仍保留选择。"),12,COLOR_MUTED,false);
         languageNote.setPadding(0,dp(8),0,dp(16));qualityBlock.addView(languageNote);
@@ -941,17 +962,6 @@ public class LauncherActivity extends Activity {
             gpuPresentCopy = checked;
             onQualitySettingChanged();
         });
-        if (BuildConfig.BUNDLED_TEXTURES) {
-            textureToggle = addToggle(advancedContainer,
-                    L("内置高清纹理（4×）"),
-                    L("当前安装包包含 4× 纹理；会显著增加显存与加载压力。默认开启，低端设备建议关闭并降到性能优先。"),
-                    bundledTextures);
-            textureToggle.setOnCheckedChangeListener((button, checked) -> {
-                bundledTextures = checked;
-                saveCurrentSettings();
-            });
-        }
-
         addSection(advancedContainer, L("FSR / 抗锯齿"));
         fsrButton = addCycleButton(advancedContainer, "", v -> {
             fsrMode = fsrMode >= 2 ? 0 : fsrMode + 1;
@@ -1215,8 +1225,87 @@ public class LauncherActivity extends Activity {
         return samples == 1 ? LauncherLanguage.text("关闭", "Off") : samples + "×";
     }
 
+    private String[] samplingNames() {
+        return new String[]{LauncherLanguage.text("1×（默认）","1× (default)"),
+                LauncherLanguage.text("1.25×（推荐）","1.25× (recommended)"), "1.5×", "1.75×", "2×"};
+    }
+
+
+    private static final String GRAPHICS_GUIDE_VERSION = "R8.5";
+    private static final String GUIDE_SEEN = "graphics_guide_seen";
+    private boolean guideOpen;
+    private void showGraphicsGuide(boolean auto) {
+        if (isFinishing() || isDestroyed() || guideOpen) return;
+        if (auto && GRAPHICS_GUIDE_VERSION.equals(prefs.getString(GUIDE_SEEN, ""))) return;
+        final String html;
+        try (java.io.InputStream in = getAssets().open("graphics-guide.html");
+             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            for (int n; (n = in.read(buf)) != -1;) bytes.write(buf,0,n);
+            String doc = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+            html = LauncherLanguage.english() ? doc : doc.replace("lang=\"en\"", "lang=\"zh\"");
+        } catch (IOException e) {
+            android.util.Log.w("touchHLE", "Missing graphics guide", e);
+            return;
+        }
+        try {
+            android.webkit.WebView page = new android.webkit.WebView(this);
+            page.getSettings().setJavaScriptEnabled(false);
+            page.getSettings().setBlockNetworkLoads(true);
+            page.getSettings().setAllowFileAccess(false);
+            page.getSettings().setAllowContentAccess(false);
+            page.getSettings().setSupportZoom(true);
+            page.getSettings().setBuiltInZoomControls(true);
+            page.getSettings().setDisplayZoomControls(false);
+            page.setBackgroundColor(Color.rgb(7,18,28));
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(page).setPositiveButton(LauncherLanguage.text("关闭","Close"),null).create();
+            dialog.setOnDismissListener(d -> {
+                guideOpen = false;
+                if (page.getParent() instanceof android.view.ViewGroup)
+                    ((android.view.ViewGroup)page.getParent()).removeView(page);
+                page.destroy();
+            });
+            dialog.show();
+            guideOpen = true;
+            Window window = dialog.getWindow();
+            if (window != null) window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            page.loadDataWithBaseURL("about:blank",html,"text/html","UTF-8",null);
+            if (auto) prefs.edit().putString(GUIDE_SEEN, GRAPHICS_GUIDE_VERSION).apply();
+        } catch (RuntimeException error) {
+            android.util.Log.w("touchHLE", "Graphics guide unavailable", error);
+            new AlertDialog.Builder(this).setTitle(LauncherLanguage.text("请关注画面设置","Check your graphics settings"))
+                .setMessage(LauncherLanguage.text("超采样默认 1×，建议先试 1.25×。MSAA 最高 4×。完整对比图需要系统 WebView。",
+                    "Supersampling defaults to 1×. Try 1.25× first. MSAA supports up to 4×. The comparison gallery requires Android System WebView."))
+                .setPositiveButton(LauncherLanguage.text("关闭","Close"),null).show();
+            if (auto) prefs.edit().putString(GUIDE_SEEN, GRAPHICS_GUIDE_VERSION).apply();
+        }
+    }
+
+    private void chooseSupersampling() {
+        new AlertDialog.Builder(this)
+                .setTitle(LauncherLanguage.text("超采样 · 渲染分辨率", "Supersampling · render resolution"))
+                .setSingleChoiceItems(samplingNames(), (renderPercent - 100) / 25, (dialog, which) -> {
+                    dialog.dismiss();
+                    renderPercent = RENDER_STEPS[which];
+                    updateChoiceLabels();
+                    saveCurrentSettings();
+                }).setNegativeButton(L("取消"), null).show();
+    }
+
+    private void updateMsaaLabel() {
+        if (msaaButton == null) return;
+        boolean available = getIntent().getBooleanExtra(LaunchReview.LIGHTING, LaunchReview.lighting(prefs));
+        msaaButton.setEnabled(available);
+        msaaButton.setTextColor(available ? COLOR_TEXT : COLOR_MUTED);
+        msaaButton.setText(available
+                ? LauncherLanguage.text("多重采样抗锯齿", "Multisample anti-aliasing")
+                    + "  " + msaaName(msaaSamples) + "   ›"
+                : LauncherLanguage.text("MSAA 已关闭 · 需开启高级光影", "MSAA off · Needs advanced lighting"));
+    }
+
     private void chooseMsaa() {
-        int[] levels = {1, 2, 4, 8};
+        int[] levels = {1, 2, 4};
         String[] names = new String[levels.length];
         int selected = 2;
         for (int i = 0; i < levels.length; i++) {
@@ -1281,8 +1370,10 @@ public class LauncherActivity extends Activity {
         }
         scaleButton.setText(scaleText + "   ›");
 
-        msaaButton.setText(LauncherLanguage.text("多重采样抗锯齿", "Multisample anti-aliasing")
-                + "  " + msaaName(msaaSamples) + "   ›");
+        updateTextureLabel();
+        supersampleButton.setText(LauncherLanguage.text("超采样", "Supersampling")
+                + "  " + samplingNames()[(renderPercent - 100) / 25] + "   ›");
+        updateMsaaLabel();
         capButton.setText(L("游戏帧率上限") + "  " + frameLimitName(fpsCap) + "   ›");
         stretchButton.setText((stretchViewport
                 ? L("画面比例：拉伸铺满（会变形）")
@@ -1577,6 +1668,7 @@ public class LauncherActivity extends Activity {
                 .putBoolean(KEY_TILT_PULSE, tiltPulseEnabled)
                 .putInt(KEY_TILT_THRESHOLD, tiltPulseThresholdMilliG)
                 .putInt(KEY_TILT_COOLDOWN, tiltPulseCooldownMs)
+                .putInt(MarkerTextures.KEY, markerTier)
                 .putBoolean(KEY_TEXTURES, bundledTextures)
                 .putInt(KEY_RESOLUTION_MODE, resolutionMode)
                 .putInt("custom_scale", customScale)
@@ -1584,6 +1676,7 @@ public class LauncherActivity extends Activity {
                 .putBoolean("custom_stretch", customStretch)
                 .putInt(KEY_SCALE, scaleHack)
                 .putInt(KEY_CAP, fpsCap)
+                .putInt(KEY_SUPERSAMPLE, renderPercent)
                 .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretchViewport)
                 .putBoolean(KEY_FULLFRAME, fullFrame)
@@ -1757,6 +1850,7 @@ public class LauncherActivity extends Activity {
 
     private void resetDefaults() {
         fpsCap = GameRefreshPolicy.cap(null);
+        renderPercent = 100;
         msaaSamples = ResolutionPolicy.msaaSamples(null);
         shadowBoostPercent = 0;
         tiltPulseEnabled = false;
@@ -1769,7 +1863,7 @@ public class LauncherActivity extends Activity {
         setChecked(logsToggle, debugLogs);
         setChecked(dumpsToggle, dumpFrames);
         bundledTextures = BuildConfig.BUNDLED_TEXTURES;
-        setChecked(textureToggle, bundledTextures);
+        markerTier = 0;
         setChecked(tiltPulseToggle, tiltPulseEnabled);
         updateTiltPulseUi();
         applyPreset(PRESET_RECOMMENDED, true);
@@ -1780,17 +1874,93 @@ public class LauncherActivity extends Activity {
         catch(IOException error){new AlertDialog.Builder(this).setTitle(L("未切换资料位置")).setMessage(error.getMessage()).setPositiveButton(L("确定"),null).show();}
     }
 
+    private void updateTextureLabel() {
+        if (textureSource == null) return;
+        boolean busy = MarkerTextures.BUSY.get();
+        String source = markerTier > 0 ? "vandal.marker · " + markerTier + "×"
+                : bundledTextures ? LauncherLanguage.text("内置 4×", "Bundled 4×")
+                : LauncherLanguage.text("原版", "Original");
+        textureSource.setText(busy ? LauncherLanguage.text("正在校验并导入纹理…", "Verifying textures…")
+                : LauncherLanguage.text("纹理", "Textures") + "   " + source + "   ›");
+        textureSource.setEnabled(!busy);
+    }
+
+    private void chooseTextures() {
+        java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        java.util.ArrayList<Integer> tiers = new java.util.ArrayList<>();
+        labels.add(LauncherLanguage.text("原版", "Original")); tiers.add(0);
+        if (BuildConfig.BUNDLED_TEXTURES) {
+            labels.add(LauncherLanguage.text("内置高清纹理 · 4×", "Bundled HD · 4×")); tiers.add(-1);
+        }
+        for (int tier : MarkerTextures.TIERS) {
+            if (MarkerTextures.tier(getFilesDir(), tier) != null) {
+                labels.add("vandal.marker · " + tier + "×"); tiers.add(tier);
+            }
+        }
+        labels.add(LauncherLanguage.text("导入 vandal.marker…", "Import vandal.marker…"));
+        int selection = markerTier > 0 ? markerTier : bundledTextures ? -1 : 0;
+        new AlertDialog.Builder(this).setTitle(LauncherLanguage.text("纹理来源", "Texture source"))
+                .setSingleChoiceItems(labels.toArray(new String[0]), tiers.indexOf(selection), (dialog, index) -> {
+                    dialog.dismiss();
+                    if (index == tiers.size()) {
+                        new AlertDialog.Builder(this).setTitle("vandal.marker")
+                            .setMessage(LauncherLanguage.text("导入 2×、4× 和 6× 纹理约需 1.9 GB 空间。游戏数据和存档保持不变。请保持启动器打开，导入完成后再选择倍率。",
+                                "Allow 1.9 GB for 2×, 4× and 6× textures. Your game data and saves stay in place. Keep the launcher open and choose a tier when import finishes."))
+                            .setNegativeButton(L("取消"), null)
+                            .setPositiveButton(LauncherLanguage.text("选择文件", "Choose file"), (d, w) -> {
+                                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                                try { startActivityForResult(pick, REQUEST_MARKER); }
+                                catch (ActivityNotFoundException e) { Toast.makeText(this,L("当前设备没有可用的文件选择器。"),Toast.LENGTH_LONG).show(); }
+                            }).show();
+                        return;
+                    }
+                    markerTier = Math.max(0, tiers.get(index));
+                    bundledTextures = tiers.get(index) == -1;
+                    updateTextureLabel();
+                    saveCurrentSettings();
+                }).setNegativeButton(L("取消"), null).show();
+    }
+
+    private void importMarker(Uri uri) {
+        if (!"content".equals(uri.getScheme()) || !MarkerTextures.BUSY.compareAndSet(false, true)) return;
+        updateTextureLabel();
+        new Thread(() -> {
+            boolean complete = false;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                MarkerTextures.install(getFilesDir(), in);
+                complete = true;
+            } catch (IOException | RuntimeException error) {
+                android.util.Log.w("touchHLE","Marker validation failed", error);
+            } finally { MarkerTextures.BUSY.set(false); }
+            final boolean ok = complete;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                updateTextureLabel();
+                if (ok && hasWindowFocus()) chooseTextures();
+                else Toast.makeText(this, ok ? LauncherLanguage.text("纹理已导入，请选择倍率。", "Textures imported. Choose a tier.")
+                        : LauncherLanguage.text("导入失败。请检查原版 vandal.marker 和可用空间。原设置已保留。",
+                                "Import failed. Check the original vandal.marker and free space. Settings are unchanged."),Toast.LENGTH_LONG).show();
+            });
+        }, "marker-import").start();
+    }
+
     private void startGame() {
+        if (MarkerTextures.BUSY.get()) {
+            Toast.makeText(this, LauncherLanguage.text("请等待纹理导入完成。", "Please wait for texture import."), Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!prefs.getBoolean(LaunchReview.REVIEWED,false)) {
             LaunchReview.show(this,prefs,resolutionMode,customScale,customStretch,customFull,(text,lighting,textures,mode,scale,language)-> {
                 customScale=scale;
                 applyResolution(mode);
                 if (mode != ResolutionPolicy.SMART) qualityPreset = PRESET_CUSTOM;
-                bundledTextures=textures;
+                bundledTextures=markerTier == 0 && textures;
                 prefs.edit().putBoolean("overlay_enabled",text).putBoolean(LaunchReview.LIGHTING,lighting)
                         .putBoolean(KEY_TEXTURES,textures)
                         .putBoolean(LaunchReview.REVIEWED,true).apply();
                 HdTextLanguage.set(this,language);
+                if (lightingToggle != null) lightingToggle.setChecked(lighting);
+                updateMsaaLabel();
                 saveCurrentSettings();
                 startGameConfirmed();
             });
@@ -1799,7 +1969,7 @@ public class LauncherActivity extends Activity {
         startGameConfirmed();
     }
     private void startGameConfirmed() {
-        PackageIntegrity.run(this,false,bundledTextures,this::startGamePrepared);
+        PackageIntegrity.run(this,false,markerTier == 0 && bundledTextures,this::startGamePrepared);
     }
     private void startGamePrepared(File preparedIpa) {
         // A fold or window resize can happen during the review dialog.
@@ -1884,6 +2054,7 @@ public class LauncherActivity extends Activity {
                 .putInt(KEY_TILT_COOLDOWN, tiltPulseCooldownMs)
                 .putInt(KEY_SCALE, scale)
                 .putInt(KEY_CAP, cap)
+                .putInt(KEY_SUPERSAMPLE, renderPercent)
                 .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretch)
                 .putInt(KEY_FSR, fsr)
@@ -1921,11 +2092,13 @@ public class LauncherActivity extends Activity {
         intent.putExtra("fast_present", fastPresent);
         intent.putExtra("skip_readback", skipReadback);
         intent.putExtra("gpu_present_copy", gpuPresentCopy);
-        intent.putExtra("bundled_textures", bundledTextures);
+        intent.putExtra(MarkerTextures.KEY, markerTier);
+        intent.putExtra("bundled_textures", markerTier == 0 && bundledTextures);
         intent.putExtra("advanced_lighting",getIntent().getBooleanExtra("advanced_lighting",LaunchReview.lighting(prefs)));
         intent.putExtra(KEY_FULLFRAME, !stretch && getIntent().getBooleanExtra(KEY_FULLFRAME,fullFrame));
         intent.putExtra("scale_hack", scale);
         intent.putExtra("fps_cap", cap);
+        intent.putExtra(KEY_SUPERSAMPLE, renderPercent);
         intent.putExtra(KEY_MSAA, msaaSamples);
         intent.putExtra("viewport_stretch", stretch);
         intent.putExtra("present_fsr", fsr);
@@ -2029,6 +2202,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        updateTextureLabel();
         refreshSystemLanguage();
         refreshSaveNodeStatus();
         if (saveNodeStatus != null) saveNodeStatus.postDelayed(this::refreshSaveNodeStatus, 3500);
