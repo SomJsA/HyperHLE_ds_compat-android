@@ -422,8 +422,6 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
                 ),
                 ("TOUCHHLE_DS_TEX_UPLOAD_FINISH", "1"),
                 ("TOUCHHLE_DS_SCREEN_SCALE", "2"),
-                ("TOUCHHLE_DS_CG_GLYPH_SCALE", "0.68"),
-                ("TOUCHHLE_DS_CG_GLYPH_DY", "0"),
                 ("TOUCHHLE_DS_ALPHA_AS_WHITE", "0"),
             ] {
                 if std::env::var_os(name).is_none() {
