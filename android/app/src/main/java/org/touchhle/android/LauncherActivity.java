@@ -1274,9 +1274,10 @@ public class LauncherActivity extends Activity {
             if (auto) prefs.edit().putString(GUIDE_SEEN, GRAPHICS_GUIDE_VERSION).apply();
         } catch (RuntimeException error) {
             android.util.Log.w("touchHLE", "Graphics guide unavailable", error);
+            final String zh = "R8.5 新增超采样等画质选项。默认 1×，推荐先试 1.25×。强烈推荐开启高级光影。对比图需要系统 WebView。";
+            final String en = "R8.5 adds supersampling and more graphics options. Try 1.25× or keep the 1× default. Advanced Lighting is strongly recommended. The comparisons require Android System WebView.";
             new AlertDialog.Builder(this).setTitle(LauncherLanguage.text("请关注画面设置","Check your graphics settings"))
-                .setMessage(LauncherLanguage.text("超采样默认 1×，建议先试 1.25×。MSAA 最高 4×。完整对比图需要系统 WebView。",
-                    "Supersampling defaults to 1×. Try 1.25× first. MSAA supports up to 4×. The comparison gallery requires Android System WebView."))
+                .setMessage(LauncherLanguage.text(zh + "\n\n" + en, en + "\n\n" + zh))
                 .setPositiveButton(LauncherLanguage.text("关闭","Close"),null).show();
             if (auto) prefs.edit().putString(GUIDE_SEEN, GRAPHICS_GUIDE_VERSION).apply();
         }
