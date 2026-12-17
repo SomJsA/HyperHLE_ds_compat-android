@@ -46,17 +46,22 @@ mode.
 
 ## Reproducible build
 
-The tested `libdsfsr3bridge.so` is checked in under
+The arm64 `libdsfsr3bridge.so` is checked in under
 `android/app/src/main/jniLibs/arm64-v8a/`. To rebuild it, obtain the Android
 Vulkan source port and point the script at its SDK tree:
 
 ```powershell
 .\android\fsr3-bridge\build-android.ps1 `
   -Fsr3SdkRoot <fsr3-android>\sdk `
-  -NdkRoot <android-sdk>\ndk\25.2.9519653 `
+  -NdkRoot <android-sdk>\ndk\29.0.14206865 `
   -VulkanHeaders <vulkan-headers>\include `
   -UsePrebuiltFfxLibraries
 ```
+
+R8.5.1 uses NDK r29 for both the app and the bridge. Its arm64 ELF load
+segments must support 16 KiB pages. Recheck the shared object in the final APK
+after rebuilding and update the bridge digest in PREBUILT-SHA256.txt. The
+historical device test in THIRD-PARTY-NOTICES.md covers an older binary.
 
 Without `-UsePrebuiltFfxLibraries`, also set `-Fsr3ShaderCompiler`; the script
 then rebuilds the five FidelityFX static libraries and their SPIR-V shaders.

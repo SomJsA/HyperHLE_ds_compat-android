@@ -367,6 +367,30 @@ def android_role_fonts_in_apk(archive, android, pinned, native):
     return len(pinned)
 
 
+def android_arm64_load_alignment(data, name):
+    """Check all loadable ELF segments, independently of ZIP entry alignment."""
+    require(len(data) >= 64 and data[:6] == b'\x7fELF\x02\x01' and
+            struct.unpack_from('<HH', data, 16) == (3, 183),
+            'Expected a little-endian arm64 shared object: ' + name)
+    phoff, = struct.unpack_from('<Q', data, 32)
+    entsize, count = struct.unpack_from('<HH', data, 54)
+    require(entsize == 56 and 64 <= phoff and phoff + count * entsize <= len(data),
+            'Invalid ELF program header table: ' + name)
+    alignments = []
+    for index in range(count):
+        kind, _, offset, addr, _, size, memsize, align = struct.unpack_from(
+            '<IIQQQQQQ', data, phoff + index * entsize)
+        if kind != 1:  # PT_LOAD
+            continue
+        require(size <= memsize and offset + size <= len(data),
+                f'Invalid PT_LOAD range: {name} segment {index}')
+        require(align >= 16384 and (align & (align - 1)) == 0 and (addr - offset) % align == 0,
+                f'PT_LOAD incompatible with 16 KiB pages: {name} segment {index}, align={align}')
+        alignments.append(align)
+    require(alignments, 'Missing PT_LOAD: ' + name)
+    return min(alignments)
+
+
 def android_package_checks(report, folder, android, contract, apksigner):
     apk = folder/'DeadSpace-R15-arm64-release.apk'
     def check():
@@ -377,8 +401,15 @@ def android_package_checks(report, folder, android, contract, apksigner):
         with ZipFile(apk) as archive:
             require(archive.testzip() is None, 'APK CRC failed')
             require(len(archive.namelist()) == len(set(archive.namelist())), 'Duplicate APK entries')
+            arm64 = {name for name in archive.namelist()
+                     if name.startswith('lib/arm64-v8a/') and name.endswith('.so')}
+            require(arm64 and arm64 <= set(manifest['native_sha256']), 'Untracked or missing arm64 libraries')
+            load_alignments = {}
             for name, expected in manifest['native_sha256'].items():
-                require(hashlib.sha256(archive.read(name)).hexdigest() == expected, 'Native library differs: ' + name)
+                data = archive.read(name)
+                require(hashlib.sha256(data).hexdigest() == expected, 'Native library differs: ' + name)
+                if name in arm64:
+                    load_alignments[name] = android_arm64_load_alignment(data, name)
             native = archive.read('lib/arm64-v8a/libtouchHLE.so')
             require(bank in native, 'Android native library embeds stale text bank')
             android_role_fonts_in_apk(archive, android, contract.get('android_font_resource_sha256', {}), native)
@@ -389,7 +420,8 @@ def android_package_checks(report, folder, android, contract, apksigner):
                 ipa = sha_stream(stream)
             require(ipa in contract['accepted_ipa_sha256'], 'Unknown/derived Android bundled IPA')
             require(archive.read('assets/touchHLE_bundled/bundle.id').decode('ascii').strip() == ipa, 'Bundled IPA marker differs')
-        return {'crc': True, 'embedded_native_bank': True, 'native_libraries': len(manifest['native_sha256']), 'ipa_sha256': ipa}
+        return {'crc': True, 'embedded_native_bank': True, 'native_libraries': len(manifest['native_sha256']),
+                'arm64_min_load_alignment': load_alignments, 'ipa_sha256': ipa}
     report.check('android.package', check)
     if apksigner:
         def signature():
