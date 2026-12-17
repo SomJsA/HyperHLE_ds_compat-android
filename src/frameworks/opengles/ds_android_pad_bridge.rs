@@ -186,7 +186,7 @@ fn abort(env: &mut Environment, w: u32, calls: [u32; 4]) {
 }
 
 fn shoot(env: &mut Environment, s: &mut State, p: u32, input: Input, aiming: bool) {
-    if input.press.is_none() && !s.firing.active() {
+    if !input.toggle && input.press.is_none() && !s.firing.active() {
         return;
     }
     let Some((w, vt, calls)) = weapon(env, p) else {
@@ -221,9 +221,16 @@ fn shoot(env: &mut Environment, s: &mut State, p: u32, input: Input, aiming: boo
     if effects.tilt {
         let _: () = GuestFunction::from_addr_with_thumb_bit(calls[0]).call_from_host(env, (w,));
     }
-    if effects.fire && byte(env, p, 0x1e1) == Some(1) && weapon(env, p).is_some_and(|v| v.0 == w) {
+    if effects.fire {
+        if !weapon(env, p).is_some_and(|v| v.0 == w) || byte(env, p, 0x1e1) != Some(1) {
+            s.firing = Firing::default();
+            return;
+        }
         let before = field(env, w, 0x168);
         let sent = action(env, s, p);
+        if !sent && !effects.tap {
+            s.firing.missed();
+        }
         log!(
             "[DSandroidPad] shot dispatched={} alt={} ammo={:?}->{:?}",
             sent,
@@ -234,6 +241,118 @@ fn shoot(env: &mut Environment, s: &mut State, p: u32, input: Input, aiming: boo
         if effects.tap && sent {
             abort(env, w, calls);
         }
+    }
+}
+
+// The PC 1.3.34 HUD reads a synchronous borrowed wchar32 view, never a
+// host-owned string. Only close the RIG opened for this request.
+fn select_weapon(env: &mut Environment, hud: u32, index: usize) {
+    const BUTTONS: [(&str, u32); 5] = [
+        ("BTN_PLASMA", 0x8ee68c),
+        ("BTN_RIPPER", 0x8ee6b8),
+        ("BTN_LINEGUN", 0x8ee6e4),
+        ("BTN_CORER", 0x8ee714),
+        ("BTN_BURST", 0x8ee73c),
+    ];
+    const RIG: (&str, u32) = ("BTN_RIG", 0x8ee380);
+    let Some(&button) = BUTTONS.get(index) else {
+        return;
+    };
+    let matches = |(name, addr): (&str, u32)| {
+        name.bytes()
+            .enumerate()
+            .all(|(i, b)| word(env, addr + 4 * i as u32) == Some(b as u32))
+    };
+    if !matches(RIG)
+        || !matches(button)
+        || ![0xe92d40f0, 0xe28d700c, 0xe92d0d00, 0xe24ddf42]
+            .into_iter()
+            .enumerate()
+            .all(|(i, v)| word(env, 0x194158 + 4 * i as u32) == Some(v))
+        || word(env, 0x18b9ec) != Some(0xe92d4090)
+    {
+        return;
+    }
+    let allowed: u32 =
+        GuestFunction::from_addr_and_thumb_flag(0x18b9ec, false).call_from_host(env, (hud,));
+    if allowed == 0 || field(env, hud, 0x234) != Some(0) {
+        return;
+    }
+    let send = |env: &mut Environment, (name, start): (&str, u32)| {
+        let end = start + name.len() as u32 * 4;
+        let buf = env.mem.alloc(24);
+        for (i, v) in [0, 0, start, end, end, 0].into_iter().enumerate() {
+            env.mem
+                .write(MutPtr::<u32>::from_bits(buf.to_bits() + 4 * i as u32), v);
+        }
+        let result: u32 = GuestFunction::from_addr_and_thumb_flag(0x194158, false)
+            .call_from_host(env, (hud, buf.to_bits()));
+        env.mem.free(buf);
+        result
+    };
+    send(env, RIG);
+    if field(env, hud, 0x234) == Some(1) {
+        let result = send(env, button);
+        if field(env, hud, 0x234) == Some(1) {
+            send(env, RIG);
+        }
+        log!("[DSandroidPad] weapon={} native={}", button.0, result);
+    }
+}
+fn shortcut(env: &mut Environment, hud: u32, p: u32, state: u32, turn: bool) {
+    if ![
+        (0x3ae60, 0xe59001a4),
+        (0x3aee8, 0xe5d011a4),
+        (0x4af1c, 0xe92d40f0),
+        (0x2f7e64, 0xe92d4080),
+    ]
+    .into_iter()
+    .all(|(a, v)| word(env, a) == Some(v))
+    {
+        return;
+    }
+    if turn && state == 0 {
+        let allowed: u32 =
+            GuestFunction::from_addr_and_thumb_flag(0x3aee8, false).call_from_host(env, (p,));
+        if allowed == 0 {
+            return;
+        }
+        for refresh in [false, true] {
+            if refresh {
+                ds_refresh_action_forwarders(env, 0);
+            }
+            let found = ekey_fwds().lock().ok().and_then(|items| {
+                items.iter().copied().find(|&f| {
+                    word(env, f) == Some(0xa7d1e8)
+                        && field(env, f, 8) == Some(p)
+                        && field(env, f, 0x1c) == Some(8)
+                        && byte(env, f, 4).is_some_and(|v| v != 0)
+                })
+            });
+            if let Some(f) = found {
+                let _: () = GuestFunction::from_addr_and_thumb_flag(0xe55cc, false)
+                    .call_from_host(env, (f,));
+                log!("[DSandroidPad] quick turn requested");
+                break;
+            }
+        }
+    } else if !turn && matches!(state, 0 | 18) {
+        let allowed: u32 =
+            GuestFunction::from_addr_and_thumb_flag(0x3ae60, false).call_from_host(env, (p,));
+        let accepted: u32 = if allowed == 0 {
+            0
+        } else {
+            GuestFunction::from_addr_and_thumb_flag(0x4af1c, false).call_from_host(env, (p, 0u32))
+        };
+        if (allowed == 0 || accepted != 0) && field(env, hud, 0xf08).is_some() {
+            let _: () = GuestFunction::from_addr_and_thumb_flag(0x2f7e64, false)
+                .call_from_host(env, (hud + 0xf08,));
+        }
+        log!(
+            "[DSandroidPad] locator allowed={} result={}",
+            allowed,
+            accepted
+        );
     }
 }
 
@@ -271,6 +390,15 @@ impl State {
         if self.owner != Some(p) {
             self.end(env, None);
             self.owner = Some(p);
+        }
+        if let Some(index) = input.weapon {
+            self.firing = Firing::default();
+            select_weapon(env, hud, index);
+            return;
+        }
+        if input.turn || input.locate {
+            shortcut(env, hud, p, state, input.turn);
+            return;
         }
         let moving = input.stick != (0., 0.);
         let mut aiming = byte(env, p, 0x1e1) == Some(1);

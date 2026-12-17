@@ -910,7 +910,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         use std::sync::atomic::Ordering;
         let n = crate::window::DS_FRAME_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
         #[cfg(target_os = "android")]
-        super::ds_android_pad_bridge::present(env);
+        {
+            crate::ds_android_menu::present(env);
+            super::ds_android_pad_bridge::present(env);
+        }
         crate::ds_startup_report::present(n);
         crate::window::ds_record_present_frame();
         crate::ds_execution_profile::present(n);

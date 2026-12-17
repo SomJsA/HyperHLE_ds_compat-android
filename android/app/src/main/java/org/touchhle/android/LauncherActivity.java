@@ -145,7 +145,7 @@ public class LauncherActivity extends Activity {
     private TextView fsr3SelectionStatus;
     private TextView presetSummary;
     private TextView saveImportStatus;
-    private Button advancedButton;
+    private int launcherPage = 2;
     private LinearLayout advancedContainer;
     private final Button[] presetButtons = new Button[PRESET_KEYS.length];
     private boolean fsr3Supported;
@@ -182,7 +182,7 @@ public class LauncherActivity extends Activity {
     private int tiltPulseThresholdMilliG;
     private int tiltPulseCooldownMs;
     private String qualityPreset;
-    private boolean advancedExpanded;
+
     private boolean applyingPreset;
     private java.util.Locale displayedSystemLocale;
     private boolean showFps;
@@ -480,7 +480,7 @@ public class LauncherActivity extends Activity {
                 ScrollView.LayoutParams.MATCH_PARENT,
                 ScrollView.LayoutParams.WRAP_CONTENT));
 
-        content.addView(text(L("00 关于"), 18, COLOR_ACCENT, true));
+
         TextView eyebrow = text(BuildConfig.VERSION_NAME + "  /  ANDROID  /  1.3.34", 11, COLOR_ACCENT, true);
         eyebrow.setLetterSpacing(0.22f);
         eyebrow.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
@@ -594,13 +594,7 @@ public class LauncherActivity extends Activity {
         GithubUpdates.add(this, content);
         PackageIntegrity.add(this, content);
 
-        LinearLayout qualityBlock = new LinearLayout(this);
-        qualityBlock.setOrientation(LinearLayout.VERTICAL);
-        content.addView(qualityBlock, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        addSection(qualityBlock,L("01  /  主要画面设置"));
+        LinearLayout qualityBlock = pageColumn();
         CheckBox overlayToggle = addToggle(qualityBlock, L("高清文字组件（章节 / 任务 / 字幕）"), L("章节、任务追踪与字幕的总开关；语言在下面选择，样式在外部预览器调整。"),
                 prefs.getBoolean("overlay_enabled", true));
         overlayToggle.setOnCheckedChangeListener((button, checked) -> {prefs.edit().putBoolean("overlay_enabled", checked).apply();saveCurrentSettings();});
@@ -627,8 +621,8 @@ public class LauncherActivity extends Activity {
         qualityBlock.addView(hdLanguagePicker,new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,dp(48)));
 
-        View displayAnchor=new View(this);qualityBlock.addView(displayAnchor,new LinearLayout.LayoutParams(1,1));
-        resolutionButton = addCycleButton(qualityBlock, "", v -> new AlertDialog.Builder(this)
+        LinearLayout displayBlock=pageColumn();
+        resolutionButton = addCycleButton(displayBlock, "", v -> new AlertDialog.Builder(this)
                 .setTitle(LauncherLanguage.text("分辨率模式", "Resolution mode"))
                 .setSingleChoiceItems(LaunchReview.modeNames(), resolutionMode, (dialog, selected) -> {
                     applyResolution(selected);
@@ -636,20 +630,20 @@ public class LauncherActivity extends Activity {
                     onQualitySettingChanged();
                     dialog.dismiss();
                 }).setNegativeButton(L("取消"), null).show());
-        scaleButton = addCycleButton(qualityBlock, "", v -> {
+        scaleButton = addCycleButton(displayBlock, "", v -> {
             customScale = scaleHack >= 8 ? 1 : scaleHack + 1;
             applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();onQualitySettingChanged();
         });
         primaryResolution=text(LaunchReview.resolution(this,scaleHack,stretchViewport,fullFrame),13,COLOR_TEXT,false);
-        qualityBlock.addView(primaryResolution);
-        capButton = addCycleButton(qualityBlock, "", view -> chooseFrameLimit());
-        Button guide = addCycleButton(qualityBlock, "", v -> showGraphicsGuide(false));
+        displayBlock.addView(primaryResolution);
+        capButton = addCycleButton(displayBlock, "", view -> chooseFrameLimit());
+        Button guide = addCycleButton(displayBlock, "", v -> showGraphicsGuide(false));
         guide.setText(LauncherLanguage.text("查看画质说明", "Graphics guide") + "   ›");
-        textureSource = addCycleButton(qualityBlock, "", v -> chooseTextures());
-        supersampleButton = addCycleButton(qualityBlock, "", view -> chooseSupersampling());
-        msaaButton = addCycleButton(qualityBlock, "", view -> chooseMsaa());
-        lightingToggle=addToggle(qualityBlock,L("高级光影"),
+        textureSource = addCycleButton(displayBlock, "", v -> chooseTextures());
+        supersampleButton = addCycleButton(displayBlock, "", view -> chooseSupersampling());
+        msaaButton = addCycleButton(displayBlock, "", view -> chooseMsaa());
+        lightingToggle=addToggle(displayBlock,L("高级光影"),
                 L("恢复护甲与环境反光、动态灯光等原生高档效果；普通版默认关闭，HD版默认开启。"),LaunchReview.lighting(prefs));
         lightingToggle.setOnCheckedChangeListener((button,checked)-> {
             prefs.edit().putBoolean(LaunchReview.LIGHTING,checked).apply();
@@ -657,10 +651,10 @@ public class LauncherActivity extends Activity {
             saveCurrentSettings();
         });
         TextView languageNote=text(L("可选中文、English、法语、德语、意大利语、韩语和西班牙语；日语原包只有占位文本，使用 English 回退。启动时同步原生语言；关闭高清文字组件仍保留选择。"),12,COLOR_MUTED,false);
-        languageNote.setPadding(0,dp(8),0,dp(16));qualityBlock.addView(languageNote);
-        addSection(qualityBlock,L("02  /  其他画面选项"));
+        languageNote.setPadding(0,dp(8),0,dp(16));displayBlock.addView(languageNote);
+        addSection(displayBlock,LauncherLanguage.text("其他画面选项","More graphics options"));
 
-        shadowBoostButton = addCycleButton(qualityBlock, "", v -> {
+        shadowBoostButton = addCycleButton(displayBlock, "", v -> {
             shadowBoostPercent = shadowBoostPercent == 0 ? 30
                     : (shadowBoostPercent <= 30 ? 60 : (shadowBoostPercent <= 60 ? 100 : 0));
             updateChoiceLabels();
@@ -668,10 +662,10 @@ public class LauncherActivity extends Activity {
         });
         TextView shadowHint = text(L("已弃用，默认 0%；会放大暗部色阶和色偏，无法恢复纯黑细节。仅保留作对照。"), 12, COLOR_MUTED, false);
         shadowHint.setPadding(dp(8), 0, dp(8), dp(8));
-        qualityBlock.addView(shadowHint);
+        displayBlock.addView(shadowHint);
 
-        addSection(qualityBlock, L("护眼模式（实验性）"));
-        safeBlackFloorToggle = addToggle(qualityBlock,
+        addSection(displayBlock, L("护眼模式（实验性）"));
+        safeBlackFloorToggle = addToggle(displayBlock,
                 L("将接近黑色替换为灰色"),
                 L("原游戏存在大量整屏明暗跳变；不调节时可能难以忍受，灰度过高会把黑场抬成发白。")
                         + L("默认关闭，不改变深度、排序或输入。"),
@@ -690,17 +684,17 @@ public class LauncherActivity extends Activity {
         safeBlackGrayValue = text(safeBlackGray + " / 255", 13, COLOR_ACCENT, true);
         safeBlackGrayValue.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         grayRow.addView(safeBlackGrayValue, new LinearLayout.LayoutParams(dp(90), dp(44)));
-        qualityBlock.addView(grayRow);
+        displayBlock.addView(grayRow);
         safeBlackGraySeek = new SeekBar(this);
         safeBlackGraySeek.setMax(160);
         safeBlackGraySeek.setProgress(safeBlackGray);
         safeBlackGraySeek.setContentDescription(L("黑色替换灰度"));
         safeBlackGraySeek.setPadding(dp(8), 0, dp(8), dp(8));
-        qualityBlock.addView(safeBlackGraySeek, new LinearLayout.LayoutParams(
+        displayBlock.addView(safeBlackGraySeek, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
         TextView grayHint = text(L("0 = 黑色；160 = 较亮灰色。建议从 75 附近逐步调整。只在最终 GPU 显示层处理，不回读整帧。"), 12, COLOR_MUTED, false);
         grayHint.setPadding(dp(8), 0, dp(8), dp(8));
-        qualityBlock.addView(grayHint);
+        displayBlock.addView(grayHint);
         safeBlackGraySeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 safeBlackGray = Math.max(0, Math.min(160, progress));
@@ -711,9 +705,9 @@ public class LauncherActivity extends Activity {
         });
         updateSafeBlackGrayUi();
 
-        View inputAnchor=new View(this);qualityBlock.addView(inputAnchor,new LinearLayout.LayoutParams(1,1));
-        addSection(qualityBlock, L("Android 输入"));
-        tiltPulseToggle = addToggle(qualityBlock,
+        LinearLayout controlsBlock=pageColumn();
+        addSection(controlsBlock, L("Android 输入"));
+        tiltPulseToggle = addToggle(controlsBlock,
                 L("侧向切换模式冷却（Android）"),
                 L("开启：一次较强侧向偏转只触发一次主/副模式切换，设备回正后才可再次触发；")
                         + L("关闭：回到原生连续加速度输入语义。与护眼模式和横屏确认独立。"),
@@ -730,13 +724,13 @@ public class LauncherActivity extends Activity {
         tiltThresholdValue = text("", 13, COLOR_ACCENT, true);
         tiltThresholdValue.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         tiltThresholdRow.addView(tiltThresholdValue, new LinearLayout.LayoutParams(dp(105), dp(40)));
-        qualityBlock.addView(tiltThresholdRow);
+        controlsBlock.addView(tiltThresholdRow);
         tiltThresholdSeek = new SeekBar(this);
         tiltThresholdSeek.setMax(720);
         tiltThresholdSeek.setProgress(tiltPulseThresholdMilliG - 80);
         tiltThresholdSeek.setContentDescription(L("侧向切换强度阈值"));
         tiltThresholdSeek.setPadding(dp(8), 0, dp(8), 0);
-        qualityBlock.addView(tiltThresholdSeek, new LinearLayout.LayoutParams(
+        controlsBlock.addView(tiltThresholdSeek, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
         LinearLayout tiltCooldownRow = new LinearLayout(this);
         tiltCooldownRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -746,17 +740,17 @@ public class LauncherActivity extends Activity {
         tiltCooldownValue = text("", 13, COLOR_ACCENT, true);
         tiltCooldownValue.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         tiltCooldownRow.addView(tiltCooldownValue, new LinearLayout.LayoutParams(dp(105), dp(40)));
-        qualityBlock.addView(tiltCooldownRow);
+        controlsBlock.addView(tiltCooldownRow);
         tiltCooldownSeek = new SeekBar(this);
         tiltCooldownSeek.setMax(900);
         tiltCooldownSeek.setProgress(tiltPulseCooldownMs - 100);
         tiltCooldownSeek.setContentDescription(L("侧向切换冷却时间"));
         tiltCooldownSeek.setPadding(dp(8), 0, dp(8), 0);
-        qualityBlock.addView(tiltCooldownSeek, new LinearLayout.LayoutParams(
+        controlsBlock.addView(tiltCooldownSeek, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
         TextView tiltHint = text(L("强度越高越不易误触；冷却越长，连续侧向偏转越不容易重复切换。默认 0.128G / 380ms。"), 12, COLOR_MUTED, false);
         tiltHint.setPadding(dp(8), 0, dp(8), dp(8));
-        qualityBlock.addView(tiltHint);
+        controlsBlock.addView(tiltHint);
         updateTiltPulseUi();
         tiltThresholdSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -775,38 +769,19 @@ public class LauncherActivity extends Activity {
             public void onStopTrackingTouch(SeekBar seekBar) { saveCurrentSettings(); }
         });
 
-        addGamepadSettings(qualityBlock);
-
-        advancedButton = button(L("高级参数：展开（自定义）   ›"), false);
-        advancedButton.setOnClickListener(v -> {
-            advancedExpanded = !advancedExpanded;
-            updateAdvancedVisibility();
-        });
-        LinearLayout.LayoutParams advancedButtonParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-        advancedButtonParams.bottomMargin = dp(6);
-        qualityBlock.addView(advancedButton, advancedButtonParams);
-
-        advancedContainer = new LinearLayout(this);
-        advancedContainer.setOrientation(LinearLayout.VERTICAL);
-        advancedExpanded = PRESET_CUSTOM.equals(qualityPreset);
-        advancedContainer.setVisibility(View.GONE);
-        qualityBlock.addView(advancedContainer, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        addSection(advancedContainer, "FSR3 / Vulkan");
+        advancedContainer = pageColumn();
+        LinearLayout vulkanPanel=advancedGroup(advancedContainer,"FSR3 / Vulkan");
         TextView fsr3Status = text(Fsr3Capabilities.summary(this), 13, COLOR_MUTED, false);
         fsr3Status.setPadding(0, dp(4), 0, dp(8));
-        advancedContainer.addView(fsr3Status);
-        addInfoCard(advancedContainer,
+        vulkanPanel.addView(fsr3Status);
+        addInfoCard(vulkanPanel,
                 L("当前是什么状态"),
                 L("这是带真实 D16 深度、异步一帧流水线的 FSR3.1 实验路径，仍不是完整时间超分。\n")
                         + L("已接通：RGBA8 颜色、游戏深度、AHB/EGLImage、Vulkan 外部内存和超分输出。\n")
                         + L("仍缺失：真实运动向量、相机 jitter、有效历史帧和 HUD/UI 分层。\n")
                         + L("异步模式会固定增加约 1 帧显示延迟；它不是帧生成，也不能对外宣称完整 FSR3。"),
                 COLOR_WARN);
-        addInfoCard(advancedContainer,
+        addInfoCard(vulkanPanel,
                 L("Adreno 740 实机基线与优化结果"),
                 L("固定第 8 章、2376x1080 Surface、录像后段中位数：\n")
                         + L("原生 960x1440：60.2 FPS / 16.56 ms / 1% low 41.8。\n")
@@ -816,47 +791,47 @@ public class LauncherActivity extends Activity {
                         + L("PSS 约 2.8 GB；直写 2× 曾异常到 4.37 GB。")
                         + L("仅 Adreno 740 有这组证据，未知 GPU 必须回退原生。"),
                 COLOR_WARN);
-        addInfoCard(advancedContainer,
+        addInfoCard(vulkanPanel,
                 L("兼容门槛"),
                 L("要求 Android 12+、arm64-v8a、Vulkan 1.2+ Compute、AHB 外部内存、")
                         + L("EGL 外部图像和 EGL_KHR_gl_renderbuffer_image。\n")
                         + L("当前只有 Adreno 740 有真实深度和 gameplay 证据；未知 GPU 应回退原生。\n")
                         + L("游戏固定横屏，用户旋转不属于验收需求。"),
                 COLOR_ACCENT);
-        fsr3ForceToggle = addToggle(advancedContainer,
+        fsr3ForceToggle = addToggle(vulkanPanel,
                 L("强制启用 FSR3（高风险）"),
                 L("即使 Vulkan 1.2 / AHB / EGLImage 预检失败也把开关传给原生层。")
                         + L("用于收集驱动实测证据，不保证可运行；出现黑屏或闪退请关闭。"),
                 fsr3ForceEnabled);
-        fsr3AhbToggle = addToggle(advancedContainer,
+        fsr3AhbToggle = addToggle(vulkanPanel,
                 L("FSR3.1 Vulkan 超分（实验）"),
                 L("总开关。把游戏 GLES 颜色通过共享 AHB 送入 FSR3.1 Vulkan。")
                         + L("关闭后立即回到原生呈现；只有同时开启下面的真实深度，")
                         + L("FSR 才会收到 depth=true。"),
                 fsr3AhbEnabled);
-        fsr3FgToggle = addToggle(advancedContainer,
+        fsr3FgToggle = addToggle(vulkanPanel,
                 L("FSR3 帧生成（暂不可用）"),
                 L("没有真实 per-pixel motion、低延迟呈现和 UI 分层。")
                         + L("普通开关会安全拒绝，不能用它冒充帧数提升。"),
                 false);
-        fsr3DepthToggle = addToggle(advancedContainer,
+        fsr3DepthToggle = addToggle(vulkanPanel,
                 L("真实深度输入 D16（实验）"),
                 L("通过 EGLImage 读取游戏深度并上传给 FSR3。")
                         + L("该路径每帧有 CPU 读回开销，但缺少它时 depth=false，")
                         + L("只能验证呈现链路，不能算完整超分输入。"),
                 fsr3DepthEnabled);
-        fsr3GpuDepthToggle = addToggle(advancedContainer,
+        fsr3GpuDepthToggle = addToggle(vulkanPanel,
                 L("GPU 深度直通（实验）"),
                 L("通过 EGLImage 和 glBlitFramebuffer 将 D16 深度写入 AHardwareBuffer，")
                         + L("避免每帧 CPU glReadPixels。仅 Adreno 740 已验证；失败时回退 CPU。"),
                 fsr3GpuDepthEnabled);
-        fsr3AsyncToggle = addToggle(advancedContainer,
+        fsr3AsyncToggle = addToggle(vulkanPanel,
                 L("异步 FSR 流水线（实验）"),
                 L("在 CPU 侧不等当前 FSR GPU 完成：提交当前帧后显示上一帧已完成的 FSR 输出，")
                         + L("让当前游戏渲染与上一帧超分重叠。代价是固定增加约 1 帧显示延迟；")
                         + L("首帧和异常时自动回退原生。默认关闭，帧生成/诊断读回开启时也不使用。"),
                 fsr3AsyncEnabled);
-        fsr3DirectOutputToggle = addToggle(advancedContainer,
+        fsr3DirectOutputToggle = addToggle(vulkanPanel,
                 L("FSR 直接写输出 AHB（实验）"),
                 L("让 FSR3 直接写入用于 GLES 呈现的 AHardwareBuffer，")
                         + L("省掉 1620×1080 中间纹理到输出 AHB 的全画面复制。")
@@ -871,7 +846,7 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         statusParams.bottomMargin = dp(8);
-        advancedContainer.addView(fsr3SelectionStatus, statusParams);
+        vulkanPanel.addView(fsr3SelectionStatus, statusParams);
         updateFsr3ControlEnablement();
         fsr3FgToggle.setEnabled(false);
         fsr3ForceToggle.setOnCheckedChangeListener((button, checked) -> {
@@ -915,8 +890,8 @@ public class LauncherActivity extends Activity {
         });
         updateFsr3SelectionStatus();
 
-        addSection(advancedContainer, L("性能"));
-        fpsToggle = addToggle(advancedContainer,
+        LinearLayout perfPanel=advancedGroup(advancedContainer,L("性能"));
+        fpsToggle = addToggle(perfPanel,
                 L("显示游戏 FPS"),
                 L("显示游戏每秒提交的帧数、平均帧时间和累计帧号。屏幕刷新率由系统决定。"),
                 showFps);
@@ -924,21 +899,21 @@ public class LauncherActivity extends Activity {
             showFps = checked;
             saveCurrentSettings();
         });
-        fullFrameButton = addCycleButton(advancedContainer, "", v -> {
+        fullFrameButton = addCycleButton(perfPanel, "", v -> {
             customFull = !fullFrame;
             customStretch = false;
             applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();
             onQualitySettingChanged();
         });
-        stretchButton = addCycleButton(advancedContainer, "", v -> {
+        stretchButton = addCycleButton(perfPanel, "", v -> {
             customStretch = !stretchViewport;
             customFull = false;
             applyResolution(ResolutionPolicy.CUSTOM);
             updateChoiceLabels();
             onQualitySettingChanged();
         });
-        fastPresentToggle = addToggle(advancedContainer,
+        fastPresentToggle = addToggle(perfPanel,
                 L("快速呈现"),
                 L("绕过 glReadPixels 合成路径；当前 OnePlus 设备已验证稳定，若其他设备闪烁请关闭。"),
                 fastPresent);
@@ -946,7 +921,7 @@ public class LauncherActivity extends Activity {
             fastPresent = checked;
             onQualitySettingChanged();
         });
-        skipReadbackToggle = addToggle(advancedContainer,
+        skipReadbackToggle = addToggle(perfPanel,
                 L("跳过读回 Finish"),
                 L("省掉每帧 glFinish；当前设备已验证画面正常，若出现黑帧请关闭。"),
                 skipReadback);
@@ -954,7 +929,7 @@ public class LauncherActivity extends Activity {
             skipReadback = checked;
             onQualitySettingChanged();
         });
-        gpuCopyToggle = addToggle(advancedContainer,
+        gpuCopyToggle = addToggle(perfPanel,
                 L("GPU 复制呈现（实验）"),
                 L("用 GPU 复制 renderbuffer 代替每帧 CPU 读回；失败时关闭并回退。"),
                 gpuPresentCopy);
@@ -962,18 +937,18 @@ public class LauncherActivity extends Activity {
             gpuPresentCopy = checked;
             onQualitySettingChanged();
         });
-        addSection(advancedContainer, L("FSR / 抗锯齿"));
-        fsrButton = addCycleButton(advancedContainer, "", v -> {
+        LinearLayout filtersPanel=advancedGroup(advancedContainer,L("FSR / 抗锯齿"));
+        fsrButton = addCycleButton(filtersPanel, "", v -> {
             fsrMode = fsrMode >= 2 ? 0 : fsrMode + 1;
             updateChoiceLabels();
             onQualitySettingChanged();
         });
-        aaButton = addCycleButton(advancedContainer, "", v -> {
+        aaButton = addCycleButton(filtersPanel, "", v -> {
             aaEnabled = !aaEnabled;
             updateChoiceLabels();
             onQualitySettingChanged();
         });
-        sharpenButton = addCycleButton(advancedContainer, "", v -> {
+        sharpenButton = addCycleButton(filtersPanel, "", v -> {
             sharpenTenths = sharpenTenths == 0 ? 5 : (sharpenTenths == 5 ? 10 : 0);
             updateChoiceLabels();
             onQualitySettingChanged();
@@ -982,10 +957,10 @@ public class LauncherActivity extends Activity {
                 L("FSR、FXAA 与 CAS 会提升清晰度，但会增加 GPU 负载；速度优先时请保持关闭。"),
                 13, COLOR_MUTED, false);
         qualityHint.setPadding(0, dp(4), 0, dp(8));
-        advancedContainer.addView(qualityHint);
+        filtersPanel.addView(qualityHint);
 
-        addSection(advancedContainer, L("诊断"));
-        logsToggle = addToggle(advancedContainer,
+        LinearLayout diagnosticPanel=advancedGroup(advancedContainer,L("诊断"));
+        logsToggle = addToggle(diagnosticPanel,
                 L("详细调试日志"),
                 L("开启投影、雾、draw、纹理和 FPS 日志；会增加 CPU 与 logcat 负载。"),
                 debugLogs);
@@ -993,7 +968,7 @@ public class LauncherActivity extends Activity {
             debugLogs = checked;
             saveCurrentSettings();
         });
-        dumpsToggle = addToggle(advancedContainer,
+        dumpsToggle = addToggle(diagnosticPanel,
                 L("帧转储"),
                 L("点按右上角帧率框，连续抓取 32 帧到应用目录 diagnostics/frames，含帧号、时间和尺寸。每次启动最多 1 GiB，抓取会影响帧率。默认关闭。"),
                 dumpFrames);
@@ -1002,8 +977,8 @@ public class LauncherActivity extends Activity {
             saveCurrentSettings();
         });
 
-        addSection(advancedContainer, L("兼容"));
-        compatToggle = addToggle(advancedContainer,
+        LinearLayout compatibilityPanel=advancedGroup(advancedContainer,L("兼容"));
+        compatToggle = addToggle(compatibilityPanel,
                 L("PC 渲染兼容修复"),
                 L("投影 z、深度 LEQUAL、no-fog、ScreenScale=2 和字体缩放。建议保持开启。"),
                 pcCompat);
@@ -1016,14 +991,9 @@ public class LauncherActivity extends Activity {
                 L("诊断文件目录：") + new File(RuntimeStorage.dataBase(this), "diagnostics").getAbsolutePath(),
                 13, COLOR_MUTED, false);
         pathHint.setPadding(0, dp(14), 0, dp(16));
-        advancedContainer.addView(pathHint);
+        compatibilityPanel.addView(pathHint);
 
-        LinearLayout saveBlock = new LinearLayout(this);
-        saveBlock.setOrientation(LinearLayout.VERTICAL);
-        content.addView(saveBlock, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
-        addSection(saveBlock, L("03  /  存档与文件"));
+        LinearLayout saveBlock=pageColumn();
         TextView storage=text(L("资料位置：")+RuntimeStorage.dataBase(this).getAbsolutePath()+L("\n布局 v1；配置与存档分区保存。somjs与旧包独立，旧进度可导出三槽ZIP后导入。"),13,COLOR_MUTED,false);
         saveBlock.addView(storage);
         Button storageChoice=button(L("资料位置 · 文档目录 / 旧版位置"),false);
@@ -1087,15 +1057,22 @@ public class LauncherActivity extends Activity {
         actions.addView(start, new LinearLayout.LayoutParams(0, dp(54), 1.7f));
         updateChoiceLabels();
         updatePresetUi();
-        updateAdvancedVisibility();
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.HORIZONTAL);
         page.setBackgroundColor(COLOR_BG);
-        content.removeView(qualityBlock);content.addView(qualityBlock,0);
-        View rail = buildNavigationRail(scroll, hero, overlayToggle, displayAnchor, inputAnchor, advancedContainer, saveBlock);
-        page.addView(rail, new LinearLayout.LayoutParams(dp(190),
-                LinearLayout.LayoutParams.MATCH_PARENT));
+        boolean english=LauncherLanguage.english();
+        String[] sections=english
+                ? new String[]{"About","HD text","Display & lighting","Gestures","Advanced","Saves & files","Gamepad & sticks"}
+                : new String[]{"关于","高清文字","显示与光影","操作手势","详细设置","存档与文件","手柄与摇杆"};
+        FrameLayout pages=new FrameLayout(this);
+        View[] panels={scroll,scrollPage(qualityBlock),scrollPage(displayBlock),scrollPage(controlsBlock),
+                scrollPage(advancedContainer),scrollPage(saveBlock),gamepadPage()};
+        for(View panel:panels)pages.addView(panel,new FrameLayout.LayoutParams(-1,-1));
+        TextView heading=text("",17,COLOR_ACCENT,true);
+        View rail=buildNavigationRail(panels,sections,heading,actions);
+        int railDp=Math.min(191, Math.max(142,getResources().getConfiguration().screenWidthDp/4));
+        page.addView(rail, new LinearLayout.LayoutParams(dp(railDp),-1));
 
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
@@ -1103,6 +1080,7 @@ public class LauncherActivity extends Activity {
         LinearLayout languageRow = new LinearLayout(this);
         languageRow.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         languageRow.setPadding(dp(28), dp(4), dp(28), 0);
+        languageRow.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         Button language = button("中文 / English", false);
         language.setContentDescription("中文 / English");
         language.setOnClickListener(view -> {
@@ -1121,9 +1099,9 @@ public class LauncherActivity extends Activity {
         languageRow.addView(language, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)));
         main.addView(languageRow);
-        main.addView(scroll, new LinearLayout.LayoutParams(
+        main.addView(pages, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f));
-        actions.setPadding(dp(28), dp(8), dp(28), dp(20));
+        actions.setPadding(dp(20), dp(5), dp(20), dp(8));
         main.addView(actions, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -1132,75 +1110,86 @@ public class LauncherActivity extends Activity {
         return page;
     }
 
-    private View buildNavigationRail(
-            ScrollView scroll, View overview, View quality, View display, View controls, View advanced, View saves) {
-        LinearLayout rail = new LinearLayout(this);
-        rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setPadding(dp(18), dp(24), dp(18), dp(18));
-        rail.setBackground(panelBackground(COLOR_BG, COLOR_LINE));
-
-        TextView brand = text("DeadSpaceMobile-", 15, COLOR_TEXT, true);
-        brand.setLetterSpacing(0.01f);
-        brand.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        rail.addView(brand);
-        TextView brandSub = text("Restored", 15, COLOR_ACCENT, true);
-        brandSub.setLetterSpacing(0.01f);
-        brandSub.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        brandSub.setPadding(0, dp(2), 0, dp(5));
-        rail.addView(brandSub);
-        TextView brandName = text(BuildConfig.VERSION_NAME + "  /  Android", 13, COLOR_MUTED, false);
-        brandName.setPadding(0, 0, 0, dp(22));
-        rail.addView(brandName);
-
-        rail.addView(railButton(L("00   关于"), () -> scrollToSection(scroll, overview)));
-        rail.addView(railButton(L("01   高清文字"), () -> scrollToSection(scroll, quality)));
-        rail.addView(railButton(L("02   显示与光影"), () -> scrollToSection(scroll, display)));
-        rail.addView(railButton(L("03   操作手势"), () -> scrollToSection(scroll, controls)));
-        rail.addView(railButton(L("04   详细设置"), () -> {
-            advancedExpanded = true;
-            updateAdvancedVisibility();
-            scrollToSection(scroll, advanced);
-        }));
-        rail.addView(railButton(L("05   存档与文件"), () -> scrollToSection(scroll, saves)));
-
-        View spacer = new View(this);
-        rail.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1.0f));
-        TextView footer = text(
-                L(BuildConfig.BUNDLED_TEXTURES ? "HD版 · 内置4×纹理" : "普通版 · 原版纹理") + "\n\n"
-                        + BuildConfig.VERSION_NAME,
-                10, COLOR_MUTED, false);
-        footer.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL));
-        footer.setLetterSpacing(0.08f);
-        footer.setPadding(0, dp(12), 0, 0);
-        rail.addView(footer);
-        return rail;
+private LinearLayout pageColumn(){
+        LinearLayout column=new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(20),dp(8),dp(20),dp(20));
+        return column;
     }
 
-    private Button railButton(String label, Runnable action) {
-        Button button = button(label, false);
-        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        button.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL));
-        button.setTextSize(12);
-        button.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
-        params.bottomMargin = dp(6);
-        button.setLayoutParams(params);
-        return button;
+    private ScrollView scrollPage(LinearLayout items){
+        ScrollView view=new ScrollView(this);
+        view.setFillViewport(true);
+        view.setVerticalScrollBarEnabled(true);
+        view.addView(items,new ScrollView.LayoutParams(-1,-2));
+        return view;
     }
 
-    private void scrollToSection(ScrollView scroll, View target) {
-        if (target == null) {
-            return;
-        }
-        target.post(() -> {
-            int[] targetLocation = new int[2];
-            int[] scrollLocation = new int[2];
-            target.getLocationInWindow(targetLocation);
-            scroll.getLocationInWindow(scrollLocation);
-            int y = scroll.getScrollY() + targetLocation[1] - scrollLocation[1] - dp(10);
-            scroll.smoothScrollTo(0, Math.max(0, y));
+    private LinearLayout advancedGroup(LinearLayout parent,String title){
+        Button toggle=button("＋    "+title,false);
+        toggle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams margin=new LinearLayout.LayoutParams(-1,dp(48));
+        margin.bottomMargin=dp(6);
+        parent.addView(toggle,margin);
+        LinearLayout items=new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        items.setPadding(0,0,0,dp(14));
+        items.setVisibility(View.GONE);
+        parent.addView(items,new LinearLayout.LayoutParams(-1,-2));
+        toggle.setOnClickListener(v->{
+            boolean open=items.getVisibility()!=View.VISIBLE;
+            items.setVisibility(open?View.VISIBLE:View.GONE);
+            toggle.setText((open?"−    ":"＋    ")+title);
+            if(open)toggle.post(()->{
+                android.graphics.Rect rect=new android.graphics.Rect(0,0,toggle.getWidth(),toggle.getHeight()+dp(68));
+                toggle.requestRectangleOnScreen(rect,true);
+            });
         });
+        return items;
+    }
+
+    private View buildNavigationRail(View[] panels,String[] sections,TextView heading,LinearLayout actions){
+        LinearLayout rail=new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setPadding(dp(8),dp(8),dp(8),dp(10));
+        rail.setBackground(panelBackground(COLOR_BG,COLOR_LINE));
+        ScrollView outer=scrollPage(rail);
+        outer.setScrollbarFadingEnabled(false);
+        TextView brand=text("DeadSpaceMobile\nRestored",15,COLOR_TEXT,true);
+        brand.setPadding(dp(8),dp(4),dp(6),dp(8));
+        rail.addView(brand);
+        Button[] tabs=new Button[sections.length];
+        for(int i=0;i<sections.length;i++){
+            final int index=i;
+            Button tab=button("0"+i+"   "+sections[i],false);
+            tabs[i]=tab;
+            tab.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            tab.setTextSize(13);
+            tab.setMinHeight(dp(46));
+            tab.setPadding(dp(9),dp(5),dp(6),dp(5));
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+            params.bottomMargin=dp(4);
+            rail.addView(tab,params);
+            tab.setOnClickListener(v->{
+                launcherPage=index;
+                for(int k=0;k<panels.length;k++){
+                    boolean on=index==k;
+                    panels[k].setVisibility(on?View.VISIBLE:View.GONE);
+                    tabs[k].setSelected(on);
+                    tabs[k].setTextColor(on?COLOR_BG:COLOR_TEXT);
+                    tabs[k].setBackground(panelBackground(on?COLOR_ACCENT:COLOR_PANEL_ALT,on?COLOR_ACCENT:COLOR_LINE));
+                }
+                actions.setVisibility(index==6?View.GONE:View.VISIBLE);
+                heading.setText(sections[index]);
+                if(panels[index] instanceof ScrollView)panels[index].scrollTo(0,0);
+                tab.post(()->tab.requestRectangleOnScreen(new android.graphics.Rect(0,0,tab.getWidth(),tab.getHeight()),true));
+            });
+        }
+        TextView footer=text(BuildConfig.VERSION_NAME+"\n"+L(BuildConfig.BUNDLED_TEXTURES?"HD版 · 内置4×纹理":"普通版 · 原版纹理"),11,COLOR_MUTED,false);
+        footer.setPadding(dp(8),dp(8),dp(4),dp(4));
+        rail.addView(footer);
+        tabs[launcherPage].performClick();
+        return outer;
     }
 
     private TextView chip(String label) {
@@ -1451,8 +1440,6 @@ public class LauncherActivity extends Activity {
         updateFsr3SelectionStatus();
         saveCurrentSettings();
         if (userInitiated) {
-            advancedExpanded = PRESET_CUSTOM.equals(preset);
-            updateAdvancedVisibility();
         }
     }
 
@@ -1554,27 +1541,25 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private void addGamepadSettings(LinearLayout parent) {
-        addSection(parent, LauncherLanguage.text("手柄", "Gamepad"));
-        Button configure = button(LauncherLanguage.text("按键映射", "Button mapping"), false);
-        configure.setOnClickListener(view -> showGamepadBindings());
-        parent.addView(configure, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
-    }
-
-    private void showGamepadBindings() {
-        int[] mapping = GamepadBindings.parse(prefs.getString(GamepadBindings.KEY, null));
-        String[] actionLabels = LauncherLanguage.english()
+    private View gamepadPage() {
+        final boolean en = LauncherLanguage.english();
+        final int[] mapping = GamepadBindings.parse(prefs.getString(GamepadBindings.KEY, null));
+        final int[] values = GamepadBindings.options(prefs.getString(GamepadBindings.STICKS, null), mapping);
+        final String[] labels = en
                 ? new String[]{"Interact / QTE", "Kinesis", "Reload", "Stasis", "Melee / Stomp",
-                        "Primary fire while aiming", "Cursor mode", "Pause / Resume"}
-                : new String[]{"交互 / 挣脱", "念力", "装弹", "静滞", "近战 / 踩踏",
-                        "瞄准时主射击", "光标模式", "暂停 / 继续"};
-        String[] buttonLabels = {"A", "B", "X", "Y", "LB", "RB", "Start", "Select / Back", "L3", "R3"};
+                        "", "Cursor mode", "Pause / Resume", "Locator", "Quick turn"}
+                : new String[]{"交互 / 挣脱", "念力", "装弹", "静滞", "近战 / 踩踏", "",
+                        "光标模式", "暂停 / 继续", "定位器", "快速转身"};
+        final String[] keys = {"A","B","X","Y","LB","RB","Start","Select / Back","L3","R3"};
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackgroundColor(COLOR_BG);
+        ScrollView scroll = new ScrollView(this);
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
-        rows.setPadding(dp(20), dp(6), dp(20), dp(12));
-        ScrollView scroll = new ScrollView(this);
+        rows.setPadding(dp(20),dp(4),dp(20),dp(20));
         scroll.addView(rows);
+        body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         StringBuilder devices = new StringBuilder();
         for (int id : android.view.InputDevice.getDeviceIds()) {
             android.view.InputDevice device = android.view.InputDevice.getDevice(id);
@@ -1583,54 +1568,164 @@ public class LauncherActivity extends Activity {
                 devices.append(device.getName());
             }
         }
-        rows.addView(text(devices.length() == 0
-                ? LauncherLanguage.text("请通过 USB 或系统蓝牙设置连接手柄。", "Connect a USB gamepad or pair one in Android settings.")
+        rows.addView(text(devices.length()==0 ? (en ? "Connect a USB or Bluetooth gamepad." : "请连接 USB 或蓝牙手柄。")
                 : devices.toString(), 14, COLOR_ACCENT, true));
-        rows.addView(text(LauncherLanguage.text(
-                "更改键位时自动交换已占用的按钮。左摇杆 / 十字键移动，右摇杆转视角或移动光标。LT 瞄准，RT 副射击。",
-                "Occupied buttons swap automatically. Move with the left stick or D-pad, look or move the cursor with the right stick. LT aims and RT fires the secondary mode."),
-                13, COLOR_TEXT, false));
-
-        Button[] buttons = new Button[mapping.length];
-        Runnable describe = () -> {
-            for (int i = 0; i < buttons.length; i++)
-                buttons[i].setText(actionLabels[i] + "  ·  " + buttonLabels[mapping[i]]);
+        rows.addView(text(en ? "Changes apply the next time you start the game." : "保存后，下次启动游戏生效。",13,COLOR_MUTED,false));
+        Button test = addCycleButton(rows,"",v -> testGamepad());
+        test.setText(en ? "Test buttons and axes" : "测试按键和摇杆");
+        addSection(rows, en ? "Aiming and firing" : "瞄准与射击");
+        Button aim = button("",false), fire = button("",false);
+        TextView hint = text("",13,COLOR_MUTED,false);
+        Button[] bindings = new Button[labels.length];
+        String[] aimChoices = en ? new String[]{"Hold to aim, release to lower", "Press once to aim, again to lower"}
+                                 : new String[]{"按住瞄准，松开收枪", "按下举枪，再按收枪"};
+        String[] fireChoices = new String[2];
+        Runnable refresh = () -> {
+            String key=keys[mapping[5]];
+            labels[5] = values[1]==1 ? (en ? "Switch fire mode" : "切换主副模式") : (en ? "Primary fire" : "主射击");
+            fireChoices[0]=key+(en ? " primary / RT secondary" : " 主射击 / RT 副射击");
+            fireChoices[1]=key+(en ? " switches mode, RT fires" : " 切换主副模式，RT 射击");
+            aim.setText(aimChoices[values[0]]);
+            fire.setText(fireChoices[values[1]]);
+            hint.setText(values[1]==1 ? (en ?
+                    "While aiming, use "+key+" to switch modes without firing. RT fires in the selected mode after the weapon finishes switching."
+                    : "瞄准时，"+key+" 只切换模式。武器完成切换后，RT 按当前模式射击。")
+                    : (en ? "While aiming, each fire button selects its own mode before firing."
+                    : "瞄准时，每个射击键先切换到对应模式，再射击。"));
+            for(int i=0;i<bindings.length;i++) bindings[i].setText(labels[i]+"    ·    "+keys[mapping[i]]);
         };
-        for (int i = 0; i < buttons.length; i++) {
-            final int action = i;
-            buttons[i] = button("", false);
-            buttons[i].setOnClickListener(view -> new AlertDialog.Builder(this)
-                    .setTitle(actionLabels[action])
-                    .setSingleChoiceItems(buttonLabels, mapping[action], (dialog, choice) -> {
-                        GamepadBindings.assign(mapping, action, choice);
-                        describe.run();
+        for(int i=0;i<2;i++) {
+            final int slot=i;
+            String label=i==0 ? (en?"LT aim mode":"LT 瞄准方式") : (en?"Fire mode":"射击方式");
+            String[] choices=i==0?aimChoices:fireChoices;
+            Button choose=i==0?aim:fire;
+            rows.addView(text(label,14,COLOR_TEXT,true));
+            choose.setMinHeight(dp(50));
+            choose.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(label)
+                    .setSingleChoiceItems(choices,values[slot],(dialog,selected)->{
+                        values[slot]=selected;
+                        refresh.run();
                         dialog.dismiss();
-                    })
-                    .setNegativeButton(L("取消"), null).show());
-            rows.addView(buttons[i], new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+                    }).setNegativeButton(L("取消"),null).show());
+            rows.addView(choose,new LinearLayout.LayoutParams(-1,-2));
         }
-        describe.run();
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(LauncherLanguage.text("手柄按键映射", "Gamepad button mapping"))
-                .setView(scroll)
-                .setNegativeButton(L("取消"), null)
-                .setNeutralButton(LauncherLanguage.text("恢复默认", "Reset"), null)
-                .setPositiveButton(LauncherLanguage.text("保存", "Save"), null).create();
-        dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
-            int[] defaults = GamepadBindings.defaults();
-            System.arraycopy(defaults, 0, mapping, 0, mapping.length);
-            describe.run();
+        hint.setPadding(0,dp(8),0,0);
+        rows.addView(hint);
+        addSection(rows,en?"Sticks":"摇杆");
+        CheckBox invertX=addToggle(rows,en?"Invert horizontal look":"右摇杆横向反转","",values[4]==1);
+        CheckBox invertY=addToggle(rows,en?"Invert vertical look":"右摇杆纵向反转","",values[5]==1);
+        invertX.setOnCheckedChangeListener((v,on)->values[4]=on?1:0);
+        invertY.setOnCheckedChangeListener((v,on)->values[5]=on?1:0);
+        SeekBar gain=padSlider(rows,en?"Look sensitivity":"镜头灵敏度",values,2,5,500,5);
+        SeekBar right=padSlider(rows,en?"Right stick deadzone":"右摇杆死区",values,3,0,50,1);
+        SeekBar left=padSlider(rows,en?"Left stick deadzone":"左摇杆死区",values,6,0,50,1);
+        rows.addView(text(en?"Increase the deadzone if the character or camera drifts." : "角色或镜头自己移动时，调高对应摇杆的死区。",13,COLOR_MUTED,false));
+        addSection(rows,en?"Menu and weapon controls":"菜单与武器");
+        rows.addView(text(en ?
+                "Menus • D-pad or left stick to move, A to confirm, B to go back.\nIn game • Left stick to move, right stick to look. In cursor mode use the right stick and Interact.\nD-pad • ↑ Plasma Cutter   → Ripper   ↓ Line Gun   ← Core Extractor\nHold any direction for 0.45 s for the Heavy Pulse Rifle. Requires unlocked weapons."
+                : "菜单中用十字键或左摇杆选择，A 确认，B 返回。\n局内左摇杆移动，右摇杆转视角。光标模式用右摇杆移动，交互键点击。\n十字键 ↑ 等离子切割器　→ 切割锯　↓ 线性枪　← 岩石取芯器\n任一方向长按 0.45 秒切换大脉冲。需已获得相应武器。",14,COLOR_TEXT,false));
+        addSection(rows,en?"In-game button mapping":"局内按键映射");
+        rows.addView(text(en?"Occupied buttons swap automatically." : "选择已占用的按键会自动交换。",13,COLOR_MUTED,false));
+        for(int i=0;i<bindings.length;i++){
+            final int action=i;
+            Button item=button("",false);
+            bindings[i]=item;
+            item.setMinHeight(dp(48));
+            item.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(labels[action])
+                    .setSingleChoiceItems(keys,mapping[action],(d,choice)->{
+                        GamepadBindings.assign(mapping,action,choice);
+                        refresh.run();d.dismiss();
+                    }).setNegativeButton(L("取消"),null).show());
+            rows.addView(item,new LinearLayout.LayoutParams(-1,-2));
+        }
+        refresh.run();
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(dp(12),dp(6),dp(12),dp(10));
+        Button cancel=button(L("取消"),false), reset=button(en?"Reset":"恢复默认",false), save=button(en?"Save":"保存",true);
+        for(Button item:new Button[]{cancel,reset,save}) {
+            item.setPadding(dp(4),0,dp(4),0);
+            actions.addView(item,new LinearLayout.LayoutParams(0,dp(48),1));
+        }
+        Runnable applyValues=()->{
+            invertX.setChecked(values[4]==1);invertY.setChecked(values[5]==1);
+            gain.setProgress(values[2]/5-1);right.setProgress(values[3]);left.setProgress(values[6]);
+            refresh.run();
+        };
+        cancel.setText(en?"Revert":"撤销更改");
+        cancel.setOnClickListener(v->{
+            System.arraycopy(GamepadBindings.parse(prefs.getString(GamepadBindings.KEY,null)),0,mapping,0,mapping.length);
+            System.arraycopy(GamepadBindings.options(prefs.getString(GamepadBindings.STICKS,null),mapping),0,values,0,values.length);
+            applyValues.run();
         });
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            if (prefs.edit().putString(GamepadBindings.KEY, GamepadBindings.serialize(mapping)).commit()) {
-                dialog.dismiss();
-            } else {
-                Toast.makeText(this, LauncherLanguage.text("手柄键位保存失败。", "Could not save gamepad bindings."),
-                        Toast.LENGTH_LONG).show();
+        reset.setOnClickListener(v->{
+            System.arraycopy(GamepadBindings.defaults(),0,mapping,0,mapping.length);
+            System.arraycopy(GamepadBindings.options(null,mapping),0,values,0,values.length);
+            applyValues.run();
+        });
+        save.setOnClickListener(v->{
+            if(prefs.edit().putString(GamepadBindings.KEY, GamepadBindings.serialize(mapping))
+                    .putString(GamepadBindings.STICKS,GamepadBindings.encode(values)).commit()) Toast.makeText(this,en?"Saved for the next game launch.":"已保存，下次启动游戏生效。",Toast.LENGTH_SHORT).show();
+            else Toast.makeText(this,en?"Could not save gamepad settings.":"手柄设置保存失败。",Toast.LENGTH_LONG).show();
+        });
+        body.addView(actions);
+        return body;
+    }
+
+    private SeekBar padSlider(LinearLayout rows,String label,int[] values,int index,int min,int max,int step) {
+        TextView caption=text(label+"    "+values[index]+"%",14,COLOR_TEXT,true);
+        rows.addView(caption);
+        SeekBar bar=new SeekBar(this);
+        bar.setMax((max-min)/step);
+        bar.setProgress((values[index]-min)/step);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar b,int p,boolean fromUser){
+                values[index]=min+p*step;
+                caption.setText(label+"    "+values[index]+"%");
             }
+            public void onStartTrackingTouch(SeekBar b){}
+            public void onStopTrackingTouch(SeekBar b){}
         });
+        rows.addView(bar,new LinearLayout.LayoutParams(-1,dp(44)));
+        return bar;
+    }
+
+    private void testGamepad(){
+        boolean en=LauncherLanguage.english();
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20),dp(12),dp(20),dp(16));
+        panel.setBackgroundColor(COLOR_BG);
+        TextView key=text(en?"Press a button":"请按下手柄按键",16,COLOR_ACCENT,true);
+        TextView axes=text("LT 0%   RT 0%\nL 0 / 0    R 0 / 0",15,COLOR_TEXT,false);
+        panel.addView(key);
+        panel.addView(axes);
+        panel.addView(text(en?"Raw Android input. Press RT and RB separately to compare. This does not change bindings."
+                :"这里显示安卓收到的原始输入。请分开按 RT 和 RB 进行对照。测试不会改动键位。",13,COLOR_MUTED,false));
+        android.app.Dialog test=new android.app.Dialog(this){
+            @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){
+                if(!GamepadInput.isGamepad(e.getDevice()))return super.dispatchKeyEvent(e);
+                int n=GamepadInput.button(e);
+                String s=n>=0?GamepadBindings.BUTTONS[n]:e.getKeyCode()==android.view.KeyEvent.KEYCODE_BUTTON_R2?"RT":
+                        e.getKeyCode()==android.view.KeyEvent.KEYCODE_BUTTON_L2?"LT":android.view.KeyEvent.keyCodeToString(e.getKeyCode());
+                key.setText(s+(e.getAction()==android.view.KeyEvent.ACTION_DOWN?"   ●":"   ○"));
+                return true;
+            }
+            @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent e){
+                if(!GamepadInput.isGamepad(e.getDevice()))return super.dispatchGenericMotionEvent(e);
+                boolean z=e.getDevice().getMotionRange(android.view.MotionEvent.AXIS_Z)!=null && e.getDevice().getMotionRange(android.view.MotionEvent.AXIS_RZ)!=null;
+                axes.setText(String.format(java.util.Locale.US,
+                    "LT %.0f%%   RT %.0f%%\nL %.2f / %.2f    R %.2f / %.2f\nD-pad %.0f / %.0f",
+                    Math.max(e.getAxisValue(android.view.MotionEvent.AXIS_LTRIGGER),e.getAxisValue(android.view.MotionEvent.AXIS_BRAKE))*100f, Math.max(e.getAxisValue(android.view.MotionEvent.AXIS_RTRIGGER),e.getAxisValue(android.view.MotionEvent.AXIS_GAS))*100f,
+                    e.getAxisValue(android.view.MotionEvent.AXIS_X),e.getAxisValue(android.view.MotionEvent.AXIS_Y),e.getAxisValue(z?android.view.MotionEvent.AXIS_Z:android.view.MotionEvent.AXIS_RX),e.getAxisValue(z?android.view.MotionEvent.AXIS_RZ:android.view.MotionEvent.AXIS_RY),e.getAxisValue(android.view.MotionEvent.AXIS_HAT_X),e.getAxisValue(android.view.MotionEvent.AXIS_HAT_Y)));
+                return true;
+            }
+        };
+        Button done=button(en?"Close":"关闭",true);
+        done.setOnClickListener(v->test.dismiss());
+        panel.addView(done,new LinearLayout.LayoutParams(-1,dp(48)));
+        test.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        test.setContentView(panel);
+        test.show();
     }
 
     private void updateTiltPulseUi() {
@@ -1839,14 +1934,6 @@ public class LauncherActivity extends Activity {
             presetSummary.setBackground(
                     panelBackground(COLOR_PANEL_ALT, COLOR_LINE));
         }
-    }
-
-    private void updateAdvancedVisibility() {
-        if (advancedContainer == null || advancedButton == null) return;
-        advancedContainer.setVisibility(advancedExpanded ? View.VISIBLE : View.GONE);
-        advancedButton.setText(advancedExpanded
-                ? L("高级参数：收起   ›")
-                : L("高级参数：展开（自定义）   ›"));
     }
 
     private void resetDefaults() {
@@ -2108,6 +2195,7 @@ public class LauncherActivity extends Activity {
         intent.putExtra("safe_black_floor", safeBlackFloor);
         intent.putExtra("safe_black_gray", safeBlackGray);
         intent.putExtra(GamepadBindings.KEY, prefs.getString(GamepadBindings.KEY, ""));
+        intent.putExtra(GamepadBindings.STICKS,prefs.getString(GamepadBindings.STICKS,null));
         intent.putExtra("tilt_pulse", tiltPulseEnabled);
         intent.putExtra("tilt_threshold_mg", tiltPulseThresholdMilliG);
         intent.putExtra("tilt_cooldown_ms", tiltPulseCooldownMs);

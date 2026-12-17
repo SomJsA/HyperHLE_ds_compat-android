@@ -1175,6 +1175,10 @@ pub struct Window {
     stick_active: bool,
     #[cfg(target_os = "android")]
     pub(crate) android_pad: crate::ds_android_pad::Input,
+    #[cfg(target_os = "android")]
+    pub(crate) android_menu: crate::ds_android_nav::Navigation,
+    #[cfg(target_os = "android")]
+    android_weapons: crate::ds_android_pad::Weapons,
     controller_lt_down: bool,
     controller_rt_down: bool,
     controller_rb_down: bool,
@@ -1564,6 +1568,10 @@ impl Window {
             stick_active: false,
             #[cfg(target_os = "android")]
             android_pad: Default::default(),
+            #[cfg(target_os = "android")]
+            android_menu: Default::default(),
+            #[cfg(target_os = "android")]
+            android_weapons: Default::default(),
             controller_lt_down: false,
             controller_rt_down: false,
             controller_rb_down: false,
@@ -1763,6 +1771,8 @@ impl Window {
         }
         #[cfg(target_os = "android")]
         fn release_android_pad_touches(window: &mut Window, options: &Options) {
+            window.android_menu.hide();
+            crate::ds_android_menu::clear_outline();
             let mut released = HashMap::new();
             if let Some((x, y, w, h)) = options.stick_to_touch.filter(|_| window.stick_active) {
                 released.insert(FingerId::StickToTouch, transform_input_coords(
@@ -1854,13 +1864,15 @@ impl Window {
             let elapsed = self.controller_look_sampled.elapsed().as_secs_f32().min(1.0 / 30.0);
             self.controller_look_sampled = Instant::now();
             if !self.controllers.is_empty() && !self.ds_gamepad_cursor_mode
+                && self.android_menu.scene.is_none()
                 && !self.ds_capture_suspended && !self.backgrounded
             {
                 // A held stick keeps turning even if Android stops sending motion events.
                 let (x, y, _) = self.get_controller_stick(options, false);
                 if x != 0.0 || y != 0.0 {
-                    self.ds_look_accum.0 += x * elapsed * 1080.0;
-                    self.ds_look_accum.1 += y * elapsed * 1080.0;
+                    let (gx,gy)=ds_android_gamepad::settings().look;
+                    self.ds_look_accum.0 += x * elapsed * 1080.0 * gx;
+                    self.ds_look_accum.1 += y * elapsed * 1080.0 * gy;
                     self.controller_look_pending = true;
                 }
             }
@@ -2472,6 +2484,35 @@ impl Window {
                         continue;
                     }
                     #[cfg(target_os = "android")]
+                    {
+                        use sdl2::controller::Button as B;
+                        use crate::ds_android_nav::Action;
+                        let down = matches!(event, E::ControllerButtonDown { .. });
+                        if self.android_menu.scene.is_some() && !self.ds_gamepad_cursor_mode {
+                            let action=match button {
+                                B::A=>Some(Action::Confirm), B::B=>Some(Action::Back),
+                                B::DPadUp=>Some(Action::Up),B::DPadDown=>Some(Action::Down),
+                                B::DPadLeft=>Some(Action::Left),B::DPadRight=>Some(Action::Right),
+                                _=>None
+                            };
+                            if let Some(cmd)=action {
+                                if down {self.android_menu.push(cmd);}
+                                continue;
+                            }
+                            if map_android_pad_button(button)!=Some(B::Start) {continue;}
+                        }
+                        let direction=match button {
+                            B::DPadUp=>Some(0),B::DPadRight=>Some(1),
+                            B::DPadDown=>Some(2),B::DPadLeft=>Some(3),_=>None
+                        };
+                        if let Some(direction)=direction {
+                            if !self.ds_gamepad_cursor_mode {
+                                self.android_weapons.update(direction,down,crate::ds_android_pad::ms());
+                            }
+                            continue;
+                        }
+                    }
+                    #[cfg(target_os = "android")]
                     let Some(button) = map_android_pad_button(button) else { continue; };
                     controller_updated = true;
                     let semantic_down = matches!(event, E::ControllerButtonDown { .. });
@@ -2510,6 +2551,13 @@ impl Window {
                         // Cursor mode owns the controller until Start/B exits.
                         // Never leak X/Y/LB/RB/DPad into gameplay actions.
                         continue;
+                    }
+                    // Canonical action slots 8/9, independent of physical stick mapping.
+                    #[cfg(target_os = "android")]
+                    match button {
+                        sdl2::controller::Button::LeftStick => {self.android_pad.locate|=semantic_down;continue;}
+                        sdl2::controller::Button::RightStick => {self.android_pad.turn|=semantic_down;continue;}
+                        _=>{}
                     }
                     let Some(button) = translate_button(button) else {
                         continue;
@@ -2563,23 +2611,18 @@ impl Window {
                                 true
                             }
                             crate::options::Button::RightShoulder => {
+                                #[cfg(target_os = "android")]
+                                if self.controller_rb_down!=semantic_down {
+                                    self.controller_rb_down=semantic_down;
+                                    self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,semantic_down);
+                                }
+                                #[cfg(not(target_os = "android"))]
                                 if semantic_down && self.controller_lt_down {
-                                    self.controller_rb_down = true;
-                                    #[cfg(target_os = "android")]
-                                    self.android_pad.button(crate::ds_android_pad::Mode::Primary, true);
-                                    #[cfg(not(target_os = "android"))]
-                                    crate::window::DS_FIRE_MODE_REQUEST
-                                        .store(1, std::sync::atomic::Ordering::Relaxed);
-                                    echo!("[DSpad] RB while aiming -> primary mode");
-                                } else if semantic_down {
-                                    echo!("[DSpad] RB ignored: LT is not held");
-                                } else if self.controller_rb_down {
-                                    self.controller_rb_down = false;
-                                    #[cfg(target_os = "android")]
-                                    self.android_pad.button(crate::ds_android_pad::Mode::Primary, false);
-                                    #[cfg(not(target_os = "android"))]
-                                    crate::window::DS_FIRE_RELEASE_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                    self.controller_rb_down=true;
+                                    crate::window::DS_FIRE_MODE_REQUEST.store(1,std::sync::atomic::Ordering::Relaxed);
+                                } else if !semantic_down && self.controller_rb_down {
+                                    self.controller_rb_down=false;
+                                    crate::window::DS_FIRE_RELEASE_REQUEST.store(true,std::sync::atomic::Ordering::Relaxed);
                                 }
                                 true
                             }
@@ -2916,6 +2959,8 @@ impl Window {
                         continue;
                     }
                     controller_updated = true;
+                    #[cfg(target_os = "android")]
+                    if self.android_menu.scene.is_some() && !self.ds_gamepad_cursor_mode { continue; }
                     let norm = (value as f32 / 32768.0).clamp(-1.0, 1.0);
                     if axis == sdl2::controller::Axis::RightX
                         || axis == sdl2::controller::Axis::RightY
@@ -2960,9 +3005,9 @@ impl Window {
                             continue;
                         }
                         if value > 16000 && !self.controller_rt_down {
-                            self.set_pad_secondary(true);
+                            self.set_pad_right_trigger(true);
                         } else if value < 6000 && self.controller_rt_down {
-                            self.set_pad_secondary(false);
+                            self.set_pad_right_trigger(false);
                         }
                         continue;
                     }
@@ -3757,6 +3802,14 @@ impl Window {
     }
 
     #[cfg(target_os = "android")]
+    pub(crate) fn android_drawable(&self)->(u32,u32){self.window.drawable_size()}
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_menu_allowed(&self)->bool{
+        !self.controllers.is_empty() && !self.ds_gamepad_cursor_mode && !self.ds_capture_suspended && !self.backgrounded
+    }
+
+    #[cfg(target_os = "android")]
     fn sample_android_pad(&mut self, options: &Options) {
         use sdl2::controller::Axis;
         if self.controllers.is_empty() || self.ds_gamepad_cursor_mode
@@ -3765,30 +3818,40 @@ impl Window {
             self.release_controller_combat();
             return;
         }
+        let (x,y,_)=self.get_controller_stick(options,true);
+        self.android_menu.sample(x,y);
+        if self.android_menu.scene.is_some() {
+            self.release_controller_combat();
+            return;
+        }
+        if let Some(index)=self.android_weapons.poll(crate::ds_android_pad::ms()) {
+            self.android_pad.weapon=Some(index);
+        }
         // Poll for lost releases, but never manufacture a press on resume.
         if self.controller_lt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerLeft) < 6000) {
             self.set_pad_aim(false);
         }
         if self.controller_rt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerRight) < 6000) {
-            self.set_pad_secondary(false);
+            self.set_pad_right_trigger(false);
         }
         if self.controller_rb_down {
             let button = ANDROID_PAD_BUTTONS[android_pad_bindings().primary_button()];
             if self.controllers.iter().all(|c| !c.button(button)) {
                 self.controller_rb_down = false;
-                self.android_pad.button(crate::ds_android_pad::Mode::Primary, false);
+                self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,false);
             }
         }
-        let (x,y,_) = self.get_controller_stick(options, true);
-        let d = &self.dpad_state;
-        self.android_pad.direction((x, y), [d.left, d.right, d.up, d.down]);
+        self.android_pad.direction(if self.android_menu.wait_neutral {(0.,0.)} else {(x,y)});
     }
 
     fn set_pad_aim(&mut self, down: bool) {
         self.controller_lt_down = down;
         self.ds_aim_active = down;
         #[cfg(target_os = "android")]
-        self.android_pad.set_aim(down);
+        {
+            self.android_pad.lt_edge(down,ds_android_gamepad::settings().toggle_aim);
+            self.ds_aim_active=self.android_pad.aim;
+        }
         #[cfg(not(target_os = "android"))]
         {
             use std::sync::atomic::Ordering::Relaxed;
@@ -3799,10 +3862,10 @@ impl Window {
         }
     }
 
-    fn set_pad_secondary(&mut self, down: bool) {
+    fn set_pad_right_trigger(&mut self, down: bool) {
         self.controller_rt_down = down;
         #[cfg(target_os = "android")]
-        self.android_pad.button(crate::ds_android_pad::Mode::Secondary, down);
+        self.android_pad.fire_control(true,ds_android_gamepad::settings().toggle_fire,down);
         #[cfg(not(target_os = "android"))]
         if down && self.controller_lt_down {
             DS_FIRE_MODE_REQUEST.store(2, std::sync::atomic::Ordering::Relaxed);
@@ -3813,7 +3876,11 @@ impl Window {
 
     fn release_controller_combat(&mut self) {
         #[cfg(target_os = "android")]
-        { self.android_pad = Default::default(); }
+        {
+            self.android_pad = Default::default();
+            self.android_weapons = Default::default();
+            self.ds_aim_active = false;
+        }
         if self.controller_lt_down { self.set_pad_aim(false); }
         #[cfg(not(target_os = "android"))]
         if self.controller_rt_down || self.controller_rb_down {
@@ -4121,8 +4188,14 @@ impl Window {
             } else {
                 (Axis::RightX, Axis::RightY, Button::RightStick, Button::A)
             };
-            x += convert_axis(controller.axis(x_axis), options.deadzone);
-            y += convert_axis(controller.axis(y_axis), options.deadzone);
+            #[cfg(not(target_os = "android"))]
+            let deadzone = options.deadzone;
+            #[cfg(target_os = "android")]
+            let deadzone = if left {ds_android_gamepad::settings().move_deadzone}
+                else if self.ds_gamepad_cursor_mode { options.deadzone }
+                else {ds_android_gamepad::settings().look_deadzone};
+            x += convert_axis(controller.axis(x_axis), deadzone);
+            y += convert_axis(controller.axis(y_axis), deadzone);
             #[cfg(target_os = "android")]
             if !left {
                 pressed |= controller.button(ANDROID_PAD_BUTTONS[android_pad_bindings().interact_button()]);

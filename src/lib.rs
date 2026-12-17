@@ -39,6 +39,10 @@ mod ds_hd_pixel_pack;
 mod ds_control_inbox;
 #[cfg(target_os = "android")]
 mod ds_android_pad;
+#[cfg(target_os = "android")]
+mod ds_android_nav;
+#[cfg(target_os = "android")]
+mod ds_android_menu;
 mod ds_texture_upload_sync;
 #[cfg(target_os = "android")]
 mod ds_chapter_overlay;

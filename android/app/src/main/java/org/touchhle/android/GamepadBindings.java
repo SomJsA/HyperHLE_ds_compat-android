@@ -10,17 +10,42 @@ import java.util.Locale;
 final class GamepadBindings {
     static final String KEY = "gamepad_bindings";
     static final String[] ACTIONS = {
-            "interact", "kinesis", "reload", "stasis", "melee", "primary", "cursor", "pause"
+            "interact", "kinesis", "reload", "stasis", "melee", "primary", "cursor", "pause", "locator", "quick_turn"
     };
     static final String[] BUTTONS = {
             "A", "B", "X", "Y", "LB", "RB", "START", "BACK", "LS", "RS"
     };
+
+    static final String STICKS = "gamepad_sticks_v2";
+    // Keep these seven integer ranges in sync with ds_android_gamepad::Settings.
+    static int[] options(String text,int[] mapping) {
+        // An old custom fire key stays a primary fire key until explicitly changed.
+        int[] preset={0, mapping[5]==5 ? 1 : 0, 100,14,0,0,10};
+        if(text==null) return preset;
+        String[] tokens=text.split(",",-1);
+        if(tokens.length!=preset.length) return preset;
+        int[] limits={1,1,500,50,1,1,50};
+        for(int i=0;i<limits.length;i++){
+            try{
+                int v=Integer.parseInt(tokens[i]);
+                if(v>=0 && v<=limits[i] && (i!=2 || (v>=5 && v%5==0))) preset[i]=v;
+            }catch(NumberFormatException ignored){}
+        }
+        return preset;
+    }
+    static String encode(int[] values){
+        StringBuilder s=new StringBuilder();
+        for(int value:values){if(s.length()>0)s.append(',');s.append(value);}
+        return s.toString();
+    }
 
     private GamepadBindings() { }
 
     static int[] defaults() {
         int[] mapping = new int[ACTIONS.length];
         for (int i = 0; i < mapping.length; i++) mapping[i] = i;
+        mapping[8]=9;
+        mapping[9]=8;
         return mapping;
     }
 
@@ -40,7 +65,17 @@ final class GamepadBindings {
             mapping[action] = button;
         }
         int buttonsSeen = 0;
-        for (int button : mapping) {
+        for(int i=0;i<mapping.length;i++) {
+            if(i>=8 && (actionsSeen & (1<<i))==0 && (buttonsSeen & (1<<mapping[i]))!=0) {
+                // An older eight-action profile may already own L3 or R3.
+                for(int candidate=0;candidate<BUTTONS.length;candidate++) {
+                    if((buttonsSeen & (1<<candidate))==0 && (i==9 || mapping[9]!=candidate)){
+                        mapping[i]=candidate;
+                        break;
+                    }
+                }
+            }
+            int button=mapping[i];
             if ((buttonsSeen & (1 << button)) != 0) return defaults();
             buttonsSeen |= 1 << button;
         }

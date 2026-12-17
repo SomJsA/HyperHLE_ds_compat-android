@@ -30,16 +30,13 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         Pad pad = ((FixedAxes) mJoystickHandler).pads.get(event.getDeviceId());
         if (pad == null) return false;
         int axis = key == KeyEvent.KEYCODE_BUTTON_L2 ? LT : RT;
-        if (pad.axes[axis] == null) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                pad.prime();
-                onNativeJoy(pad.id, axis, 1.0f);
-            } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                pad.prime();
-                onNativeJoy(pad.id, axis, -1.0f);
-            }
+        // Some Bluetooth pads advertise an analogue axis but only send keys.
+        if(event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) {
+            pad.prime();
+            pad.trigger(axis,true);
+        }else if(event.getAction()==KeyEvent.ACTION_UP){
+            pad.trigger(axis,false);
         }
-        // Analogue controllers may also report a digital event for the same trigger.
         return true;
     }
 
@@ -71,12 +68,13 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
             Pad pad = pads.get(event.getDeviceId());
             if (pad == null || event.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
             pad.prime();
-            for (int axis = 0; axis < pad.axes.length; axis++) {
+            for (int axis = 0; axis < LT; axis++) {
                 InputDevice.MotionRange range = pad.axes[axis];
                 if (range == null) continue;
                 float unit = (event.getAxisValue(range.getAxis()) - range.getMin()) / range.getRange();
                 onNativeJoy(pad.id, axis, Math.max(-1.0f, Math.min(1.0f, unit * 2.0f - 1.0f)));
             }
+            pad.sampleTriggers(event);
             if (pad.hasHat()) {
                 int x = pad.hatX == null ? 0 : Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X));
                 int y = pad.hatY == null ? 0 : Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
@@ -98,6 +96,30 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         private final InputDevice.MotionRange hatX;
         private final InputDevice.MotionRange hatY;
         private boolean primed;
+        private final InputDevice.MotionRange brake,gas;
+        private final boolean[] digital=new boolean[2];
+        private final float[] analogue=new float[2];
+
+        private static float sample(MotionEvent event,InputDevice.MotionRange range) {
+            if(range==null) return 0f;
+            float level=(event.getAxisValue(range.getAxis())-range.getMin())/range.getRange();
+            return Math.max(0f,Math.min(1f,level));
+        }
+        private void trigger(int axis,boolean down){
+            digital[axis-LT]=down;
+            emit(axis);
+        }
+        private void sampleTriggers(MotionEvent event) {
+            for(int axis=LT;axis<=RT;axis++){
+                InputDevice.MotionRange alternate=axis==LT ? brake : gas;
+                analogue[axis-LT]=Math.max(sample(event,axes[axis]),sample(event,alternate));
+                emit(axis);
+            }
+        }
+        private void emit(int axis){
+            int i=axis-LT;
+            onNativeJoy(id,axis,digital[i]?1f:analogue[i]*2f-1f);
+        }
 
         Pad(InputDevice device) {
             id = device.getId();
@@ -113,6 +135,8 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
                     triggerRange(device, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE),
                     triggerRange(device, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS)
             };
+            brake=range(device,MotionEvent.AXIS_BRAKE);
+            gas=range(device,MotionEvent.AXIS_GAS);
             hatX = range(device, MotionEvent.AXIS_HAT_X);
             hatY = range(device, MotionEvent.AXIS_HAT_Y);
         }

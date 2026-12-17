@@ -144,6 +144,10 @@ public class MainActivity extends SDLActivity {
         logStats = getIntent().getBooleanExtra("stats_log", false);
         applyImmersiveMode();
         scheduleImmersiveMode();
+        if (mLayout!=null) {
+            menuFocus=new MenuFocus();
+            mLayout.addView(menuFocus,new RelativeLayout.LayoutParams(-1,-1));
+        }
         if (showFps) {
             installFpsOverlay();
         }
@@ -454,6 +458,7 @@ public class MainActivity extends SDLActivity {
 
     private boolean handleGamepadPause(KeyEvent event, int button) {
         if (button != pauseGamepadButton) return false;
+        if (!manualPause && (button==0 || button==1) && nativeFrontendVisible()) return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             pendingGamepadPauseDevice = event.getDeviceId();
             pendingGamepadPauseKey = event.getKeyCode();
@@ -888,7 +893,6 @@ public class MainActivity extends SDLActivity {
                 args.add("--scale-hack=" + scale);
                 // Share the PC movement region in original landscape guest points.
                 args.add("--stick-to-touch=30,190,120,110");
-                args.add("--dpad-to-touch=30,190,120,110");
                 args.add("--disable-analog-stick-tilt-controls");
                 args.add(GameRefreshPolicy.argument(fpsCap));
                 if (debugLogs) {
@@ -968,6 +972,11 @@ public class MainActivity extends SDLActivity {
             boolean fsr3GpuDepth, boolean fsr3Async, boolean fsr3DirectOutput,
             boolean fsr3DiagReadback, boolean fsr3Trace, boolean fsr3Force,
             boolean fsr3FgSynthetic, boolean fsr3FgProbe, File bundledTextureDir) {
+        int[] sticks=GamepadBindings.options(getIntent().getStringExtra(GamepadBindings.STICKS),
+                GamepadBindings.parse(getIntent().getStringExtra(GamepadBindings.KEY)));
+        setEnv("TOUCHHLE_DS_ANDROID_STICKS",GamepadBindings.encode(sticks));
+        android.util.Log.i("DSandroidPad","LT="+(sticks[0]==0?"hold":"toggle")
+                +" firing="+(sticks[1]==1?"toggle":"split")+" gain="+sticks[2]+" deadzones="+sticks[3]+"/"+sticks[6]);
         setEnv("TOUCHHLE_DS_ANDROID_GAMEPAD", GamepadBindings.serialize(
                 GamepadBindings.parse(getIntent().getStringExtra(GamepadBindings.KEY))));
         boolean useAdvancedLighting = getIntent().getBooleanExtra(LaunchReview.LIGHTING,
@@ -1472,6 +1481,42 @@ public class MainActivity extends SDLActivity {
     private static native long nativeGetFrameCounter();
     private static native long nativeGetFrameStats();
     private static native boolean nativeFrontendVisible();
+    private static native long nativeMenuFocus();
+    private MenuFocus menuFocus;
+    // Normalized guest button bounds only. Never run the guest on the UI thread.
+    private final class MenuFocus extends android.view.View implements Runnable {
+        final android.graphics.Paint line=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        long rect;
+        MenuFocus(){
+            super(MainActivity.this);
+            setClickable(false);setFocusable(false);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            line.setColor(0xff7af6ff);
+            line.setStrokeWidth(Math.max(2f,getResources().getDisplayMetrics().density*1.8f));
+            line.setStyle(android.graphics.Paint.Style.STROKE);
+        }
+        @Override protected void onWindowVisibilityChanged(int state){
+            super.onWindowVisibilityChanged(state);
+            removeCallbacks(this);
+            if(state==VISIBLE) post(this);
+        }
+        @Override protected void onDetachedFromWindow(){
+            removeCallbacks(this);
+            super.onDetachedFromWindow();
+        }
+        @Override public void run(){
+            if(!isAttachedToWindow()||getWindowVisibility()!=VISIBLE)return;
+            long next=nativeMenuFocus();
+            if(next!=rect){rect=next;invalidate();}
+            postDelayed(this,rect==0?120:32);
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas){
+            if(rect==0)return;
+            float w=getWidth()/65535f,h=getHeight()/65535f;
+            canvas.drawRoundRect((rect&65535)*w,((rect>>>16)&65535)*h,
+                ((rect>>>32)&65535)*w,((rect>>>48)&65535)*h,8,8,line);
+        }
+    }
 
     private File ensureBundledIpaCopied() throws IOException {
         AssetManager assets = getAssets();

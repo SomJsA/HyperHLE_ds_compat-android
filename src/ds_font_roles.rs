@@ -36,6 +36,8 @@ pub extern "system" fn Java_org_touchhle_android_MainActivity_nativeFrontendVisi
 pub(crate) struct State {
     checked: bool,
     armed: bool,
+    #[cfg(target_os = "android")]
+    pad_menu: bool,
     keys: HashMap<(u32, Role), u32>,
     calls: u64,
     class_calls: [u64; 2],
@@ -121,6 +123,8 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSfont-key] unsupported native cache; native role fonts withheld");
         return;
     }
+    #[cfg(target_os = "android")]
+    { env.framework_state.opengles.ds_font_roles.pad_menu = crate::ds_android_menu::install(env); }
     for address in [GET_ID, CG_GET_ID, MENU_STATE, MENU_DRAW, WORLD_DRAW] {
         env.mem.write(MutPtr::<u32>::from_bits(address), 0xe120_0070);
         env.cpu.invalidate_cache_range(address, 4);
@@ -142,6 +146,15 @@ fn return_id(cpu: &mut Cpu, id: u32) {
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let pc = env.cpu.regs()[Cpu::PC];
     if !env.framework_state.opengles.ds_font_roles.armed { return false; }
+    #[cfg(target_os = "android")]
+    if env.framework_state.opengles.ds_font_roles.pad_menu {
+        if crate::ds_android_menu::difficulty_break(env, pc) { return true; }
+        if pc == MENU_DRAW { crate::ds_android_menu::observe(env, false); }
+        if pc == WORLD_DRAW {
+            env.window_mut().android_menu.observe(None);
+            crate::ds_android_menu::clear_outline();
+        }
+    }
     if handle_scene(env, pc) { return true; }
     if ![GET_ID, CG_GET_ID].contains(&pc) { return false; }
     let object = env.cpu.regs()[0];
