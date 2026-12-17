@@ -851,11 +851,15 @@ pub static DS_XKEY_ROTATE: std::sync::atomic::AtomicBool =
 pub static DS_RKEY_RELOAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Gamepad RB: run the engine's stomp action directly.
+// Legacy non-Android input requests. Android uses the per-window input state.
+#[cfg(not(target_os = "android"))]
 pub static DS_AIM_REQUEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(not(target_os = "android"))]
 pub static DS_FIRE_MODE_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(not(target_os = "android"))]
 pub static DS_FIRE_RELEASE_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(target_os = "android"))]
 pub static DS_CONTEXT_COMBAT_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -1169,6 +1173,8 @@ pub struct Window {
     controllers: Vec<sdl2::controller::GameController>,
     dpad_state: DpadState,
     stick_active: bool,
+    #[cfg(target_os = "android")]
+    pub(crate) android_pad: crate::ds_android_pad::Input,
     controller_lt_down: bool,
     controller_rt_down: bool,
     controller_rb_down: bool,
@@ -1556,6 +1562,8 @@ impl Window {
                 active: false,
             },
             stick_active: false,
+            #[cfg(target_os = "android")]
+            android_pad: Default::default(),
             controller_lt_down: false,
             controller_rt_down: false,
             controller_rb_down: false,
@@ -2183,17 +2191,7 @@ impl Window {
                     self.ds_capture_suspended = true;
                     #[cfg(target_os = "android")]
                     release_android_pad_touches(self, options);
-                    if self.controller_lt_down {
-                        crate::window::DS_AIM_REQUEST
-                            .store(0, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    if self.controller_rt_down || self.controller_rb_down {
-                        crate::window::DS_FIRE_RELEASE_REQUEST
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    self.controller_lt_down = false;
-                    self.controller_rt_down = false;
-                    self.controller_rb_down = false;
+                    self.release_controller_combat();
                     self.ds_look_accum = (0.0, 0.0);
                     self.controller_look_pending = false;
                     self.ds_look_on = false;
@@ -2483,18 +2481,7 @@ impl Window {
                             if self.ds_gamepad_cursor_mode {
                                 #[cfg(target_os = "android")]
                                 release_android_pad_touches(self, options);
-                                if self.controller_lt_down {
-                                    crate::window::DS_AIM_REQUEST
-                                        .store(0, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                if self.controller_rt_down || self.controller_rb_down {
-                                    crate::window::DS_FIRE_RELEASE_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                self.controller_lt_down = false;
-                                self.controller_rt_down = false;
-                                self.controller_rb_down = false;
-                                self.ds_aim_active = false;
+                                self.release_controller_combat();
                             }
                             self.ds_look_accum = (0.0, 0.0);
                             self.controller_look_pending = false;
@@ -2566,6 +2553,9 @@ impl Window {
                             }
                             crate::options::Button::LeftShoulder => {
                                 if semantic_down {
+                                    #[cfg(target_os = "android")]
+                                    { self.android_pad.melee = true; }
+                                    #[cfg(not(target_os = "android"))]
                                     crate::window::DS_CONTEXT_COMBAT_REQUEST
                                         .store(true, std::sync::atomic::Ordering::Relaxed);
                                     echo!("[DSpad] LB -> melee/stomp by HUD selection");
@@ -2575,6 +2565,9 @@ impl Window {
                             crate::options::Button::RightShoulder => {
                                 if semantic_down && self.controller_lt_down {
                                     self.controller_rb_down = true;
+                                    #[cfg(target_os = "android")]
+                                    self.android_pad.button(crate::ds_android_pad::Mode::Primary, true);
+                                    #[cfg(not(target_os = "android"))]
                                     crate::window::DS_FIRE_MODE_REQUEST
                                         .store(1, std::sync::atomic::Ordering::Relaxed);
                                     echo!("[DSpad] RB while aiming -> primary mode");
@@ -2582,6 +2575,9 @@ impl Window {
                                     echo!("[DSpad] RB ignored: LT is not held");
                                 } else if self.controller_rb_down {
                                     self.controller_rb_down = false;
+                                    #[cfg(target_os = "android")]
+                                    self.android_pad.button(crate::ds_android_pad::Mode::Primary, false);
+                                    #[cfg(not(target_os = "android"))]
                                     crate::window::DS_FIRE_RELEASE_REQUEST
                                         .store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
@@ -2631,6 +2627,8 @@ impl Window {
                             }
                         }
 
+                        // Android samples the held directions alongside the stick.
+                        if cfg!(target_os = "android") { continue; }
                         // Compute center
                         let cx = x + w * 0.5;
                         let cy = y + h * 0.5;
@@ -2951,21 +2949,9 @@ impl Window {
                             continue;
                         }
                         if value > 16000 && !self.controller_lt_down {
-                            self.controller_lt_down = true;
-                            self.ds_aim_active = true;
-                            crate::window::DS_AIM_REQUEST
-                                .store(1, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] LT down -> native aiming");
+                            self.set_pad_aim(true);
                         } else if value < 6000 && self.controller_lt_down {
-                            self.controller_lt_down = false;
-                            self.ds_aim_active = false;
-                            if self.controller_rt_down || self.controller_rb_down {
-                                crate::window::DS_FIRE_RELEASE_REQUEST
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-                            crate::window::DS_AIM_REQUEST
-                                .store(0, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] LT up -> native aim release");
+                            self.set_pad_aim(false);
                         }
                         continue;
                     }
@@ -2974,28 +2960,18 @@ impl Window {
                             continue;
                         }
                         if value > 16000 && !self.controller_rt_down {
-                            self.controller_rt_down = true;
-                            if self.controller_lt_down {
-                                crate::window::DS_FIRE_MODE_REQUEST
-                                    .store(2, std::sync::atomic::Ordering::Relaxed);
-                                echo!("[DSpad] RT while aiming -> secondary mode");
-                            } else {
-                                echo!("[DSpad] RT ignored: LT is not held");
-                            }
+                            self.set_pad_secondary(true);
                         } else if value < 6000 && self.controller_rt_down {
-                            self.controller_rt_down = false;
-                            crate::window::DS_FIRE_RELEASE_REQUEST
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] RT up");
+                            self.set_pad_secondary(false);
                         }
                         continue;
                     }
+                    // A held Android stick can send just one motion event. It
+                    // drives native movement at every present, never a drag too.
+                    if cfg!(target_os = "android") { continue; }
                     let Some((x, y, w, h)) = options.stick_to_touch else {
                         continue;
                     };
-                    if cfg!(target_os = "android") && self.ds_gamepad_cursor_mode {
-                        continue;
-                    }
                     if axis == sdl2::controller::Axis::LeftX
                         || axis == sdl2::controller::Axis::LeftY
                     {
@@ -3567,6 +3543,8 @@ impl Window {
             self.event_queue.push_back(produced);
         }
 
+        #[cfg(target_os = "android")]
+        self.sample_android_pad(options);
         if controller_updated || self.ds_cursor_mode_active() {
             let (new_x, new_y, pressed, pressed_changed, moved) =
                 self.update_virtual_cursor(options);
@@ -3778,15 +3756,69 @@ impl Window {
         self.controllers.push(controller);
     }
 
-    fn release_controller_combat(&mut self) {
-        use std::sync::atomic::Ordering;
-        if self.controller_lt_down {
-            self.ds_aim_active = false;
-            DS_AIM_REQUEST.store(0, Ordering::Relaxed);
+    #[cfg(target_os = "android")]
+    fn sample_android_pad(&mut self, options: &Options) {
+        use sdl2::controller::Axis;
+        if self.controllers.is_empty() || self.ds_gamepad_cursor_mode
+            || self.ds_capture_suspended || self.backgrounded
+        {
+            self.release_controller_combat();
+            return;
         }
+        // Poll for lost releases, but never manufacture a press on resume.
+        if self.controller_lt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerLeft) < 6000) {
+            self.set_pad_aim(false);
+        }
+        if self.controller_rt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerRight) < 6000) {
+            self.set_pad_secondary(false);
+        }
+        if self.controller_rb_down {
+            let button = ANDROID_PAD_BUTTONS[android_pad_bindings().primary_button()];
+            if self.controllers.iter().all(|c| !c.button(button)) {
+                self.controller_rb_down = false;
+                self.android_pad.button(crate::ds_android_pad::Mode::Primary, false);
+            }
+        }
+        let (x,y,_) = self.get_controller_stick(options, true);
+        let d = &self.dpad_state;
+        self.android_pad.direction((x, y), [d.left, d.right, d.up, d.down]);
+    }
+
+    fn set_pad_aim(&mut self, down: bool) {
+        self.controller_lt_down = down;
+        self.ds_aim_active = down;
+        #[cfg(target_os = "android")]
+        self.android_pad.set_aim(down);
+        #[cfg(not(target_os = "android"))]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            if !down && (self.controller_rt_down || self.controller_rb_down) {
+                DS_FIRE_RELEASE_REQUEST.store(true, Relaxed);
+            }
+            DS_AIM_REQUEST.store(down as i32, Relaxed);
+        }
+    }
+
+    fn set_pad_secondary(&mut self, down: bool) {
+        self.controller_rt_down = down;
+        #[cfg(target_os = "android")]
+        self.android_pad.button(crate::ds_android_pad::Mode::Secondary, down);
+        #[cfg(not(target_os = "android"))]
+        if down && self.controller_lt_down {
+            DS_FIRE_MODE_REQUEST.store(2, std::sync::atomic::Ordering::Relaxed);
+        } else if !down {
+            DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn release_controller_combat(&mut self) {
+        #[cfg(target_os = "android")]
+        { self.android_pad = Default::default(); }
+        if self.controller_lt_down { self.set_pad_aim(false); }
+        #[cfg(not(target_os = "android"))]
         if self.controller_rt_down || self.controller_rb_down {
-            DS_FIRE_MODE_REQUEST.store(0, Ordering::Relaxed);
-            DS_FIRE_RELEASE_REQUEST.store(true, Ordering::Relaxed);
+            DS_FIRE_MODE_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+            DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.controller_lt_down = false;
         self.controller_rt_down = false;

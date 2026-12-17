@@ -12,6 +12,8 @@
 mod eagl;
 pub(crate) use eagl::shader_opening_fog_range;
 mod gles_guest;
+#[cfg(target_os = "android")]
+mod ds_android_pad_bridge;
 mod sampling;
 
 use touchHLE_gl_bindings::gles11::types::GLenum;
@@ -28,6 +30,8 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 
 #[derive(Default)]
 pub struct State {
+    #[cfg(target_os = "android")]
+    android_pad: ds_android_pad_bridge::State,
     pub(crate) ds_font_roles: crate::ds_font_roles::State,
     #[cfg(target_os = "android")]
     pub(crate) ds_chapter: crate::ds_chapter_overlay::State,

@@ -42,6 +42,10 @@ impl Bindings {
         self.0.iter().position(|&mapped| mapped == button)
     }
 
+    pub fn primary_button(&self) -> usize {
+        self.0[5]
+    }
+
     pub fn interact_button(&self) -> usize {
         self.0[0]
     }
@@ -66,6 +70,14 @@ mod tests {
         for invalid in ["reload=A", "reload=RT", "reload=X\nreload=LS", "locator=RS", "reload"] {
             assert!(Bindings::parse(invalid).is_none(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn primary_release_tracks_the_remapped_physical_button() {
+        let map = Bindings::parse("primary=X\nreload=RB").unwrap();
+        assert_eq!(map.primary_button(), 2);
+        assert_eq!(map.action_for(2), Some(5));
+        assert_eq!(map.action_for(5), Some(2));
     }
 
     #[test]

@@ -92,7 +92,7 @@ static CHASE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// `InputForwarderTapToAction` objects collected by the vtable scan
 /// (`TOUCHHLE_DS_EKEY_FWD_VTABLE`), so the E key can find the region rectangle
 /// the engine itself would accept a tap in (DECOMPILE.md D-023/D-027/D-029).
-fn ekey_fwds() -> &'static std::sync::Mutex<Vec<u32>> {
+pub(super) fn ekey_fwds() -> &'static std::sync::Mutex<Vec<u32>> {
     static V: std::sync::OnceLock<std::sync::Mutex<Vec<u32>>> = std::sync::OnceLock::new();
     V.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
@@ -104,7 +104,7 @@ fn ekey_fwds() -> &'static std::sync::Mutex<Vec<u32>> {
 /// become invalid. Refreshing only when the list is empty kept the first level's
 /// objects forever, so E could open an early door but miss a pickup spawned
 /// later. A forced refresh replaces the cache with the current vtable matches.
-fn ds_refresh_action_forwarders(env: &mut Environment, min_frame_gap: u64) -> bool {
+pub(super) fn ds_refresh_action_forwarders(env: &mut Environment, min_frame_gap: u64) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = crate::window::DS_FRAME_COUNTER.load(Ordering::Relaxed);

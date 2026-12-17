@@ -37,6 +37,8 @@ mod ds_texture_mips;
 mod ds_hd_mip_policy;
 mod ds_hd_pixel_pack;
 mod ds_control_inbox;
+#[cfg(target_os = "android")]
+mod ds_android_pad;
 mod ds_texture_upload_sync;
 #[cfg(target_os = "android")]
 mod ds_chapter_overlay;
