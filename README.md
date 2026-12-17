@@ -9,6 +9,8 @@ I use AI to help develop this project and upscale some textures in the optional 
 
 **Both APKs include the game data and textures.** Install just one. You don’t need a separate download of [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md), the original IPA or a texture pack.
 
+可选高清纹理 / Optional HD textures · [Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing)
+
 ## 选择安装包 / Choose an APK
 
 | 安装包 / APK | 内置纹理 / Included textures | 如何选择 / Which to choose |
