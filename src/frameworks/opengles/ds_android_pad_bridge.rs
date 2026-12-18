@@ -11,12 +11,21 @@ use crate::ds_chapter_overlay::word;
 use crate::mem::{ConstVoidPtr, MutPtr};
 use crate::Environment;
 
+struct PendingRelease {
+    player: u32,
+    weapon: Option<u32>,
+    lower: bool,
+    since: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     supported: Option<bool>,
     owner: Option<u32>,
     moving: bool,
     aim_owned: bool,
+    // Compare only with a freshly resolved player. Never dereference a cached owner.
+    pending_release: Option<PendingRelease>,
     raise_wait: u8,
     lease: Option<(u32, u32)>,
     firing: Firing,
@@ -357,17 +366,69 @@ fn shortcut(env: &mut Environment, hud: u32, p: u32, state: u32, turn: bool) {
 }
 
 impl State {
-    fn end(&mut self, env: &mut Environment, live: Option<u32>) {
-        hold(env, self, false);
-        if let Some(p) = self.owner.filter(|p| Some(*p) == live) {
-            shoot(env, self, p, Input::default(), false);
-            if self.aim_owned && byte(env, p, 0x1e1) == Some(1) {
-                let _: () = GuestFunction::from_addr_and_thumb_flag(0x3f884, false)
-                    .call_from_host(env, (p, 0u32));
+    fn request_release(&mut self) {
+        let weapon = self.firing.held_weapon();
+        if self.aim_owned || weapon.is_some() {
+            log!("[DSandroidPad] t_ms={} release=request lower={} stop={}",
+                pad::ms(), self.aim_owned, weapon.is_some());
+            self.pending_release = self.owner.map(|player| PendingRelease {
+                player,
+                weapon,
+                lower: self.aim_owned,
+                since: std::time::Instant::now(),
+            });
+        }
+        self.aim_owned = false;
+        self.firing = Firing::default();
+    }
+
+    fn release_if_live(&mut self, env: &mut Environment, live: Option<u32>, raising: bool) {
+        let Some(mut pending) = self.pending_release.take() else {
+            return;
+        };
+        // HUD transitions can hide the player at LT-up. Revalidate identity
+        // before every call and bound retries across loading screens.
+        if pending.since.elapsed() >= std::time::Duration::from_secs(3) {
+            log!("[DSandroidPad] t_ms={} release=timeout", pad::ms());
+            return;
+        }
+        let Some(p) = live else {
+            self.pending_release = Some(pending);
+            return;
+        };
+        if pending.player != p {
+            log!("[DSandroidPad] t_ms={} release=owner_changed", pad::ms());
+            return;
+        }
+        if let Some(id) = pending.weapon.take() {
+            if let Some((w, _, calls)) = weapon(env, p).filter(|item| item.0 == id) {
+                abort(env, w, calls);
             }
         }
+        if !pending.lower || raising {
+            log!("[DSandroidPad] t_ms={} release=no_lower raising={}", pad::ms(), raising);
+            return;
+        }
+        let mut aim = byte(env, p, 0x1e1);
+        if aim == Some(1) {
+            let _: () = GuestFunction::from_addr_and_thumb_flag(0x3f884, false)
+                .call_from_host(env, (p, 0u32));
+            aim = byte(env, p, 0x1e1);
+            if aim == Some(1) {
+                self.pending_release = Some(pending);
+                return;
+            }
+        }
+        log!("[DSandroidPad] t_ms={} release=complete native_aim={:?}", pad::ms(), aim);
+    }
+
+    fn end(&mut self, env: &mut Environment, live: Option<u32>) {
+        hold(env, self, false);
+        self.request_release();
+        self.release_if_live(env, live, false);
         *self = Self {
             supported: self.supported,
+            pending_release: self.pending_release.take(),
             ..Self::default()
         };
     }
@@ -391,6 +452,13 @@ impl State {
             self.end(env, None);
             self.owner = Some(p);
         }
+        // A fresh LT supersedes an earlier release. Release also takes
+        // precedence over a shortcut that would otherwise return early.
+        if !input.aim && (self.aim_owned || self.firing.active()) {
+            hold(env, self, false);
+            self.request_release();
+        }
+        self.release_if_live(env, Some(p), input.raise);
         if let Some(index) = input.weapon {
             self.firing = Firing::default();
             select_weapon(env, hud, index);
@@ -418,14 +486,18 @@ impl State {
                 .call_from_host(env, (p,));
             }
         }
-        if input.raise && !aiming {
-            self.raise_wait = 12;
+        if input.raise {
+            // A deliberate LT press takes ownership of an already raised gun.
+            // Sending another action 6 while raised would fire it instead.
+            self.aim_owned = aiming;
+            self.raise_wait = if aiming { 0 } else { 12 };
         }
         if !input.aim {
             self.raise_wait = 0;
         }
         if self.raise_wait != 0 {
             if aiming {
+                self.aim_owned = true;
                 self.raise_wait = 0;
             } else if matches!(state, 0 | 3) && action(env, self, p) {
                 self.aim_owned = true;
@@ -435,18 +507,15 @@ impl State {
                 self.raise_wait -= 1;
             }
         }
+        if input.raise || input.press.is_some() {
+            log!("[DSandroidPad] t_ms={} raise={} press={:?} native_aim={} owned={} state={}",
+                pad::ms(), input.raise, input.press, aiming, self.aim_owned, state);
+        }
         hold(env, self, input.aim && self.aim_owned && aiming);
         if !aiming && self.raise_wait == 0 && !self.aim_owned {
             input.press = None;
         }
         shoot(env, self, p, input, aiming);
-        if !input.aim && self.aim_owned {
-            if aiming {
-                let _: () = GuestFunction::from_addr_and_thumb_flag(0x3f884, false)
-                    .call_from_host(env, (p, 0u32));
-            }
-            self.aim_owned = false;
-        }
         if input.idle() {
             self.owner = None;
             self.forwarder = None;
@@ -456,7 +525,8 @@ impl State {
 
 pub(super) fn present(env: &mut Environment) {
     let input = env.window_mut().android_pad.take_frame();
-    if input.idle() && env.framework_state.opengles.android_pad.owner.is_none() {
+    let pad = &env.framework_state.opengles.android_pad;
+    if input.idle() && pad.owner.is_none() && pad.pending_release.is_none() {
         return;
     }
     let mut state = std::mem::take(&mut env.framework_state.opengles.android_pad);

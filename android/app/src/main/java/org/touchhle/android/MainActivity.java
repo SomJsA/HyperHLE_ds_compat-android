@@ -191,6 +191,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        DeadSpaceControllerManager.releaseTriggers();
         activityResumed=false;
         updateRefreshHint();
         clearPendingGamepadPause();
@@ -716,6 +717,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
+        if (!hasFocus) DeadSpaceControllerManager.releaseTriggers();
         super.onWindowFocusChanged(hasFocus);
         updateRefreshHint();
         if (hasFocus) {

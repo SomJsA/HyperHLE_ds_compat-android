@@ -197,6 +197,11 @@ impl Firing {
             self.deadline = None;
         }
     }
+    /// Only a dispatched, still-held shot can require a delayed abort.
+    pub fn held_weapon(&self) -> Option<u32> {
+        self.weapon.filter(|_| self.fired && self.held.is_some())
+    }
+
     pub fn active(&self) -> bool {
         self.held.is_some() || self.target.is_some()
     }
@@ -301,6 +306,24 @@ mod tests {
         a.set_aim(true);
         a
     }
+    #[test]
+    fn delayed_stop_only_owns_a_dispatched_held_shot() {
+        let mut fire = Firing::default();
+        let mut input = aimed();
+        input.fire_control(true, true, true);
+        let busy = Weapon { ready: false, ..gun() };
+        assert!(!fire.update(busy, input.take_frame()).fire);
+        assert_eq!(fire.held_weapon(), None);
+        assert!(fire.update(gun(), input.take_frame()).fire);
+        assert_eq!(fire.held_weapon(), Some(gun().id));
+        fire.missed();
+        assert_eq!(fire.held_weapon(), None);
+        assert!(fire.update(gun(), input.take_frame()).fire);
+        input.set_aim(false);
+        assert!(fire.update(gun(), input.take_frame()).stop);
+        assert_eq!(fire.held_weapon(), None);
+    }
+
     #[test]
     fn full_stick_stays_active_without_events() {
         let mut i = Input::default();

@@ -2615,6 +2615,7 @@ impl Window {
                                 if self.controller_rb_down!=semantic_down {
                                     self.controller_rb_down=semantic_down;
                                     self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,semantic_down);
+                                    self.trace_pad_edge("bound_button", None);
                                 }
                                 #[cfg(not(target_os = "android"))]
                                 if semantic_down && self.controller_lt_down {
@@ -2995,8 +2996,12 @@ impl Window {
                         }
                         if value > 16000 && !self.controller_lt_down {
                             self.set_pad_aim(true);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("LT", Some(value));
                         } else if value < 6000 && self.controller_lt_down {
                             self.set_pad_aim(false);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("LT", Some(value));
                         }
                         continue;
                     }
@@ -3006,8 +3011,12 @@ impl Window {
                         }
                         if value > 16000 && !self.controller_rt_down {
                             self.set_pad_right_trigger(true);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("RT", Some(value));
                         } else if value < 6000 && self.controller_rt_down {
                             self.set_pad_right_trigger(false);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("RT", Some(value));
                         }
                         continue;
                     }
@@ -3830,18 +3839,32 @@ impl Window {
         // Poll for lost releases, but never manufacture a press on resume.
         if self.controller_lt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerLeft) < 6000) {
             self.set_pad_aim(false);
+            self.trace_pad_edge("LT_poll_up", None);
         }
         if self.controller_rt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerRight) < 6000) {
             self.set_pad_right_trigger(false);
+            self.trace_pad_edge("RT_poll_up", None);
         }
         if self.controller_rb_down {
             let button = ANDROID_PAD_BUTTONS[android_pad_bindings().primary_button()];
             if self.controllers.iter().all(|c| !c.button(button)) {
                 self.controller_rb_down = false;
                 self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,false);
+                self.trace_pad_edge("bound_poll_up", None);
             }
         }
         self.android_pad.direction(if self.android_menu.wait_neutral {(0.,0.)} else {(x,y)});
+    }
+
+    // Only transitions reach this path. Never log each stick packet or frame.
+    #[cfg(target_os = "android")]
+    fn trace_pad_edge(&self, source: &str, value: Option<i16>) {
+        log!(
+            "[DSandroidPad] t_ms={} edge={} sdl={:?} lt={} rt={} bound={} aim={} fire={:?} toggle={}",
+            crate::ds_android_pad::ms(), source, value, self.controller_lt_down,
+            self.controller_rt_down, self.controller_rb_down, self.android_pad.aim,
+            self.android_pad.fire, self.android_pad.toggle
+        );
     }
 
     fn set_pad_aim(&mut self, down: bool) {
@@ -3877,6 +3900,9 @@ impl Window {
     fn release_controller_combat(&mut self) {
         #[cfg(target_os = "android")]
         {
+            if self.controller_lt_down || self.controller_rt_down || self.controller_rb_down || self.android_pad.aim {
+                self.trace_pad_edge("before_reset", None);
+            }
             self.android_pad = Default::default();
             self.android_weapons = Default::default();
             self.ds_aim_active = false;

@@ -8,6 +8,10 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import org.touchhle.android.GamepadTriggers;
+
+import static org.touchhle.android.GamepadTriggers.range;
+
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -23,6 +27,16 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         mJoystickHandler = new FixedAxes();
     }
 
+    public static void releaseTriggers() {
+        if (!(mJoystickHandler instanceof FixedAxes)) return;
+        for (Pad pad : ((FixedAxes) mJoystickHandler).pads.values()) {
+            pad.triggers.cancel();
+            // Focus loss releases gameplay. Re-prime SDL before forwarding
+            // input again, including the first stick-only packet.
+            pad.primed = false;
+        }
+    }
+
     public static boolean handleTriggerKey(KeyEvent event) {
         int key = event.getKeyCode();
         if ((key != KeyEvent.KEYCODE_BUTTON_L2 && key != KeyEvent.KEYCODE_BUTTON_R2)
@@ -31,11 +45,13 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         if (pad == null) return false;
         int axis = key == KeyEvent.KEYCODE_BUTTON_L2 ? LT : RT;
         // Some Bluetooth pads advertise an analogue axis but only send keys.
-        if(event.getAction()==KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             pad.prime();
-            pad.trigger(axis,true);
-        }else if(event.getAction()==KeyEvent.ACTION_UP){
-            pad.trigger(axis,false);
+            pad.triggers.key(axis == RT, true);
+            pad.emit(axis);
+        } else if (event.getAction() == KeyEvent.ACTION_UP) {
+            pad.triggers.key(axis == RT, false);
+            pad.emit(axis);
         }
         return true;
     }
@@ -74,7 +90,9 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
                 float unit = (event.getAxisValue(range.getAxis()) - range.getMin()) / range.getRange();
                 onNativeJoy(pad.id, axis, Math.max(-1.0f, Math.min(1.0f, unit * 2.0f - 1.0f)));
             }
-            pad.sampleTriggers(event);
+            pad.triggers.sample(event);
+            pad.emit(LT);
+            pad.emit(RT);
             if (pad.hasHat()) {
                 int x = pad.hatX == null ? 0 : Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X));
                 int y = pad.hatY == null ? 0 : Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
@@ -96,29 +114,11 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         private final InputDevice.MotionRange hatX;
         private final InputDevice.MotionRange hatY;
         private boolean primed;
-        private final InputDevice.MotionRange brake,gas;
-        private final boolean[] digital=new boolean[2];
-        private final float[] analogue=new float[2];
+        private final GamepadTriggers triggers;
 
-        private static float sample(MotionEvent event,InputDevice.MotionRange range) {
-            if(range==null) return 0f;
-            float level=(event.getAxisValue(range.getAxis())-range.getMin())/range.getRange();
-            return Math.max(0f,Math.min(1f,level));
-        }
-        private void trigger(int axis,boolean down){
-            digital[axis-LT]=down;
-            emit(axis);
-        }
-        private void sampleTriggers(MotionEvent event) {
-            for(int axis=LT;axis<=RT;axis++){
-                InputDevice.MotionRange alternate=axis==LT ? brake : gas;
-                analogue[axis-LT]=Math.max(sample(event,axes[axis]),sample(event,alternate));
-                emit(axis);
-            }
-        }
-        private void emit(int axis){
-            int i=axis-LT;
-            onNativeJoy(id,axis,digital[i]?1f:analogue[i]*2f-1f);
+        private void emit(int axis) {
+            float level = axis == LT ? triggers.left() : triggers.right();
+            onNativeJoy(id, axis, level * 2f - 1f);
         }
 
         Pad(InputDevice device) {
@@ -131,12 +131,9 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
             }
             axes = new InputDevice.MotionRange[]{
                     range(device, MotionEvent.AXIS_X), range(device, MotionEvent.AXIS_Y),
-                    rightX, rightY,
-                    triggerRange(device, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE),
-                    triggerRange(device, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS)
+                    rightX, rightY, null, null // slots 4 and 5 carry the merged triggers
             };
-            brake=range(device,MotionEvent.AXIS_BRAKE);
-            gas=range(device,MotionEvent.AXIS_GAS);
+            triggers = new GamepadTriggers(device);
             hatX = range(device, MotionEvent.AXIS_HAT_X);
             hatY = range(device, MotionEvent.AXIS_HAT_Y);
         }
@@ -153,23 +150,6 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
                 onNativeJoy(id, axis, axis < LT ? 0.0f : -1.0f);
             }
             primed = true;
-        }
-
-        private static InputDevice.MotionRange range(InputDevice device, int axis) {
-            InputDevice.MotionRange range = device.getMotionRange(axis, InputDevice.SOURCE_JOYSTICK);
-            if (range != null && range.getRange() > 0.0f) return range;
-            for (InputDevice.MotionRange candidate : device.getMotionRanges()) {
-                if (candidate.getAxis() == axis && candidate.getRange() > 0.0f
-                        && (candidate.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
-                    return candidate;
-                }
-            }
-            return null;
-        }
-
-        private static InputDevice.MotionRange triggerRange(InputDevice device, int axis, int fallback) {
-            InputDevice.MotionRange range = range(device, axis);
-            return range != null ? range : range(device, fallback);
         }
     }
 }

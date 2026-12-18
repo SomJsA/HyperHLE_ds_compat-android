@@ -44,6 +44,7 @@ import java.nio.charset.StandardCharsets;
  * GL startup does not begin until the player has chosen optional diagnostics.
  */
 public class LauncherActivity extends Activity {
+    private final DiagnosticExport diagnosticExport = new DiagnosticExport();
     private TextView saveNodeStatus;
     private EditText saveNodeSession;
     static final String PREFS = "dead_space_launch";
@@ -361,6 +362,10 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == DiagnosticExport.REQUEST) {
+            diagnosticExport.finish(this, resultCode, data);
+            return;
+        }
         if (requestCode == REQUEST_MARKER) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) importMarker(data.getData());
             return;
@@ -960,6 +965,7 @@ public class LauncherActivity extends Activity {
         filtersPanel.addView(qualityHint);
 
         LinearLayout diagnosticPanel=advancedGroup(advancedContainer,L("诊断"));
+        addLogExport(diagnosticPanel);
         logsToggle = addToggle(diagnosticPanel,
                 L("详细调试日志"),
                 L("开启投影、雾、draw、纹理和 FPS 日志；会增加 CPU 与 logcat 负载。"),
@@ -1541,6 +1547,11 @@ private LinearLayout pageColumn(){
         }
     }
 
+    private void addLogExport(LinearLayout rows) {
+        Button export = addCycleButton(rows, "", view -> diagnosticExport.show(this));
+        export.setText(LauncherLanguage.text("导出游戏日志 (.txt)", "Export game log (.txt)"));
+    }
+
     private View gamepadPage() {
         final boolean en = LauncherLanguage.english();
         final int[] mapping = GamepadBindings.parse(prefs.getString(GamepadBindings.KEY, null));
@@ -1573,6 +1584,7 @@ private LinearLayout pageColumn(){
         rows.addView(text(en ? "Changes apply the next time you start the game." : "保存后，下次启动游戏生效。",13,COLOR_MUTED,false));
         Button test = addCycleButton(rows,"",v -> testGamepad());
         test.setText(en ? "Test buttons and axes" : "测试按键和摇杆");
+        addLogExport(rows);
         addSection(rows, en ? "Aiming and firing" : "瞄准与射击");
         Button aim = button("",false), fire = button("",false);
         TextView hint = text("",13,COLOR_MUTED,false);
@@ -1699,11 +1711,37 @@ private LinearLayout pageColumn(){
         TextView axes=text("LT 0%   RT 0%\nL 0 / 0    R 0 / 0",15,COLOR_TEXT,false);
         panel.addView(key);
         panel.addView(axes);
-        panel.addView(text(en?"Raw Android input. Press RT and RB separately to compare. This does not change bindings."
-                :"这里显示安卓收到的原始输入。请分开按 RT 和 RB 进行对照。测试不会改动键位。",13,COLOR_MUTED,false));
+        panel.addView(text(en?"Move only the left stick. LT and RT should stay at 0%. Then try LT, RT and RB separately."
+                :"只推左摇杆时，LT 和 RT 应保持 0%。再分别按 LT、RT 和 RB 进行对照。",13,COLOR_MUTED,false));
         android.app.Dialog test=new android.app.Dialog(this){
+            private int deviceId = -1;
+            private GamepadTriggers triggers;
+            private String sticks = "";
+
+            private void select(android.view.InputDevice device) {
+                if (triggers == null || device.getId() != deviceId) {
+                    deviceId = device.getId();
+                    triggers = new GamepadTriggers(device);
+                    sticks = "";
+                }
+            }
+
+            private void display() {
+                axes.setText(String.format(java.util.Locale.US, "LT %.0f%%   RT %.0f%%",
+                        triggers.left() * 100f, triggers.right() * 100f) + sticks);
+            }
+
             @Override public boolean dispatchKeyEvent(android.view.KeyEvent e){
                 if(!GamepadInput.isGamepad(e.getDevice()))return super.dispatchKeyEvent(e);
+                boolean lt = e.getKeyCode() == android.view.KeyEvent.KEYCODE_BUTTON_L2;
+                boolean rt = e.getKeyCode() == android.view.KeyEvent.KEYCODE_BUTTON_R2;
+                boolean down = e.getAction() == android.view.KeyEvent.ACTION_DOWN;
+                if ((lt || rt) && ((down && e.getRepeatCount() == 0)
+                        || e.getAction() == android.view.KeyEvent.ACTION_UP)) {
+                    select(e.getDevice());
+                    triggers.key(rt, down);
+                    display();
+                }
                 int n=GamepadInput.button(e);
                 String s=n>=0?GamepadBindings.BUTTONS[n]:e.getKeyCode()==android.view.KeyEvent.KEYCODE_BUTTON_R2?"RT":
                         e.getKeyCode()==android.view.KeyEvent.KEYCODE_BUTTON_L2?"LT":android.view.KeyEvent.keyCodeToString(e.getKeyCode());
@@ -1712,11 +1750,17 @@ private LinearLayout pageColumn(){
             }
             @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent e){
                 if(!GamepadInput.isGamepad(e.getDevice()))return super.dispatchGenericMotionEvent(e);
-                boolean z=e.getDevice().getMotionRange(android.view.MotionEvent.AXIS_Z)!=null && e.getDevice().getMotionRange(android.view.MotionEvent.AXIS_RZ)!=null;
-                axes.setText(String.format(java.util.Locale.US,
-                    "LT %.0f%%   RT %.0f%%\nL %.2f / %.2f    R %.2f / %.2f\nD-pad %.0f / %.0f",
-                    Math.max(e.getAxisValue(android.view.MotionEvent.AXIS_LTRIGGER),e.getAxisValue(android.view.MotionEvent.AXIS_BRAKE))*100f, Math.max(e.getAxisValue(android.view.MotionEvent.AXIS_RTRIGGER),e.getAxisValue(android.view.MotionEvent.AXIS_GAS))*100f,
-                    e.getAxisValue(android.view.MotionEvent.AXIS_X),e.getAxisValue(android.view.MotionEvent.AXIS_Y),e.getAxisValue(z?android.view.MotionEvent.AXIS_Z:android.view.MotionEvent.AXIS_RX),e.getAxisValue(z?android.view.MotionEvent.AXIS_RZ:android.view.MotionEvent.AXIS_RY),e.getAxisValue(android.view.MotionEvent.AXIS_HAT_X),e.getAxisValue(android.view.MotionEvent.AXIS_HAT_Y)));
+                if (e.getActionMasked() != android.view.MotionEvent.ACTION_MOVE) return false;
+                select(e.getDevice());
+                triggers.sample(e);
+                boolean z = GamepadTriggers.range(e.getDevice(), android.view.MotionEvent.AXIS_Z) != null
+                        && GamepadTriggers.range(e.getDevice(), android.view.MotionEvent.AXIS_RZ) != null;
+                sticks = String.format(java.util.Locale.US, "\nL %.2f / %.2f    R %.2f / %.2f\nD-pad %.0f / %.0f",
+                        e.getAxisValue(android.view.MotionEvent.AXIS_X), e.getAxisValue(android.view.MotionEvent.AXIS_Y),
+                        e.getAxisValue(z ? android.view.MotionEvent.AXIS_Z : android.view.MotionEvent.AXIS_RX),
+                        e.getAxisValue(z ? android.view.MotionEvent.AXIS_RZ : android.view.MotionEvent.AXIS_RY),
+                        e.getAxisValue(android.view.MotionEvent.AXIS_HAT_X), e.getAxisValue(android.view.MotionEvent.AXIS_HAT_Y));
+                display();
                 return true;
             }
         };

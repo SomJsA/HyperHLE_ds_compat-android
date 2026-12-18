@@ -41,3 +41,43 @@
 5. 横移中射击，松开 LT，打开光标、断连或切到后台。检查没有残留移动、举枪或连射。记录型号、连接模式和触发顺序。
 
 离线单测和打包检查只能验证输入转换、状态机、模拟菜单控件及内置映像的符号和入口。实体手柄从蓝牙到游戏的完整路径仍需逐机复测。
+
+## 开发候选 · 走动时误举枪
+
+R8.5.1 b13 的测试页显示原始轴值。部分手柄声明的扳机或备用轴范围为 −1 到 1，静止时上报 0。b13 把该值换算为约 50%，进入游戏后超过按下阈值。可能出现只走路就举枪，随后 RT 无法触发下一枪，松开 LT 也无法收枪。这个输入序列已在离线回放中复现，报告者的设备型号和轴值仍待确认。
+
+候选的 06 页与游戏共用换算，分别识别 LT、RT 及其备用轴的静止位置。切后台或失焦会取消按键状态。若玩家对象暂时不可用，最多等待 3 秒，重新确认角色和武器后才结束原有射击。只用触屏举枪时，移动左摇杆不会接管瞄准。主动按 LT 可以接管，避免重复触发射击。
+
+### 回归方法
+
+- 在 06 的测试窗口只推左杆，观察 LT 和 RT 保持在零附近。单按 LT、RT，再同时按住并分别松开。检查数字按键型与模拟型扳机。
+- 进入可操作场景，选有弹药的等离子切割器，默认按住 LT。前进和横移各试一次，按 RT 扣弹，松 RT 停火，松 LT 收枪。重复三次，检查弹药变化。切换瞄准模式时第二次按 LT 应收枪。
+- 举枪开火中切后台，松开按键再返回。检查没有残留射击，重新按 LT、RT 可用。再测仅用触屏举枪，走动不应主动收枪。
+- 离线测试用 JDK 11 或更高版本，把下列命令中的输出路径换成独立临时目录。测试桩只用于桌面 JVM。
+
+```text
+javac -d <out> tools/tests/gamepad-stubs/android/view/InputDevice.java tools/tests/gamepad-stubs/android/view/MotionEvent.java tools/tests/GamepadTriggersTest.java android/app/src/main/java/org/touchhle/android/GamepadTriggers.java
+java -cp <out> org.touchhle.android.GamepadTriggersTest
+```
+
+### b14 私测 · 报告问题
+
+1. 出现异常后退出游戏，回到启动器。先不要再点开始游戏，新一局会覆盖本局记录。尽量保持手柄连接。日常反馈无需打开详细调试日志。
+2. 在「06 手柄与摇杆」或「04 详细设置 → 诊断」点「导出游戏日志 (.txt)」。选择「保存 TXT」，用系统文件选择器保存到下载目录。也可以取消。
+3. 确认文件内容后，点「分享文件」或在文件管理器里发送这一个 TXT。请同时注明手柄型号、连接方式、按键顺序，尤其是走路前有没有按过 LT 和 RT。
+
+**For testers**
+
+After the issue, return to the launcher **before starting another game**. Keep your controller connected if possible. Open **06 Gamepad & sticks → Export game log (.txt) → Save TXT**. Choose Downloads, then use **Share file** or send the saved TXT from your file manager. Please include the controller model, connection type and what you pressed just before the problem. Did you use LT or RT before moving?
+
+#### 诊断范围
+
+- 游戏中记录 SDL 扳机跨阈值、按键映射、轮询补松开、失焦复位、举枪请求、原生瞄准和收枪处理。与已有的移动、射击派发和弹量记录一起核查。事件值为经过 SDL 处理的值，不能替代 Android 原始轴样本。t_ms 从本进程手柄计时器首次调用起算。
+- 导出时单独标记当前安装版本、机型、Android 版本、已保存设置、当前连接的手柄 VID/PID 和扳机范围。切换资料位置、修改设置或重新连接后，以上信息可能与游戏发生问题时不同。
+- 只读当前资料根的 touchHLE_log.txt。取开头 128 KiB 和末尾 2 MiB，较小日志只读一次。按标签筛选，手柄事件保留最近 512 条，常规运行事件保留最近 96 条，另留启动摘要及匹配的异常位置。系统日志、原始崩溃转储、存档和截图均不打包。若系统终止进程且应用没记下异常，文件可能没有崩溃原因。
+- 离线复检时，先对照冷连接首次走路，再测按过扳机、全部松开后只推左杆。双报且备用轴静止值为 0 的测试输入中，SDL 会过滤首次无变化的中位值。b13 的复现发生在第二条路径，真实手柄仍需核实。
+
+```text
+javac -d <out> tools/tests/DiagnosticLogTest.java android/app/src/main/java/org/touchhle/android/DiagnosticLog.java
+java -cp <out> org.touchhle.android.DiagnosticLogTest
+```
