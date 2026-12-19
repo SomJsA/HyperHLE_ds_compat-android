@@ -438,6 +438,7 @@ public class MainActivity extends SDLActivity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         int button = GamepadInput.button(event);
         if (handlePauseDialogGamepad(event, button)) return true;
+        if (DeadSpaceControllerManager.handleDpadKey(event)) return true;
         if (handleGamepadPause(event, button) || DeadSpaceControllerManager.handleTriggerKey(event)) return true;
         if (button == 7) {
             // Select/Back is the host-level back action. Consume it here so it
@@ -754,12 +755,25 @@ public class MainActivity extends SDLActivity {
                 positive.setFocusableInTouchMode(true);
                 positive.requestFocus();
             }
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().getDecorView().setFocusableInTouchMode(true);
+            }
         });
         dialog.setOnKeyListener((window, code, event) ->
                 handlePauseDialogGamepad(event, GamepadInput.button(event))
                         || handleGamepadPause(event, GamepadInput.button(event)));
         dialog.setCanceledOnTouchOutside(false);
         dialog.show();
+        // Some Android releases invoke the OnShowListener before the button
+        // hierarchy has acquired focus. Apply the same default once more after
+        // show so A/Start always has a deterministic target.
+        Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positive != null && dialog.getWindow() != null
+                && dialog.getWindow().getDecorView().findFocus() == null) {
+            positive.setFocusable(true);
+            positive.setFocusableInTouchMode(true);
+            positive.requestFocus();
+        }
     }
 
     private void returnToLauncher() {

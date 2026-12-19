@@ -30,11 +30,37 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
     public static void releaseTriggers() {
         if (!(mJoystickHandler instanceof FixedAxes)) return;
         for (Pad pad : ((FixedAxes) mJoystickHandler).pads.values()) {
-            pad.triggers.cancel();
-            // Focus loss releases gameplay. Re-prime SDL before forwarding
-            // input again, including the first stick-only packet.
-            pad.primed = false;
+            pad.releaseAll();
         }
+    }
+
+    /**
+     * Android can deliver a D-pad press as both a key and a hat-axis motion.
+     * SDL turns both into the same controller button, which makes a single
+     * press advance a menu twice. Consume the key when a hat is available and
+     * synthesize a hat only for key-only devices.
+     */
+    public static boolean handleDpadKey(KeyEvent event) {
+        int key = event.getKeyCode();
+        if (key != KeyEvent.KEYCODE_DPAD_UP && key != KeyEvent.KEYCODE_DPAD_DOWN
+                && key != KeyEvent.KEYCODE_DPAD_LEFT && key != KeyEvent.KEYCODE_DPAD_RIGHT
+                || !(mJoystickHandler instanceof FixedAxes)
+                || !GamepadInputProxy.isGamepad(event)) return false;
+        Pad pad = ((FixedAxes) mJoystickHandler).pads.get(event.getDeviceId());
+        if (pad == null) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) {
+            return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() > 0) {
+            return true;
+        }
+        pad.prime();
+        if (pad.hasHat()) {
+            // The corresponding motion packet is the single source of truth.
+            return true;
+        }
+        pad.updateDpad(key, event.getAction() == KeyEvent.ACTION_DOWN);
+        return true;
     }
 
     public static boolean handleTriggerKey(KeyEvent event) {
@@ -68,7 +94,10 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
                 if (device.supportsSource(InputDevice.SOURCE_GAMEPAD)) buttons |= FACE_BUTTONS;
                 if (nativeAddJoystick(id, device.getName(), device.getDescriptor(),
                         device.getVendorId(), device.getProductId(), false, buttons,
-                        pad.axes.length, pad.hasHat() ? 1 : 0, 0) >= 0) {
+                        // Reserve one hat even for key-only pads. Some Android
+                        // drivers expose the D-pad only as KEYCODE_DPAD_* and
+                        // the adapter synthesizes this same SDL hat below.
+                        pad.axes.length, 1, 0) >= 0) {
                     pads.put(id, pad);
                 }
             }
@@ -115,6 +144,8 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
         private final InputDevice.MotionRange hatY;
         private boolean primed;
         private final GamepadTriggers triggers;
+        private int dpadX;
+        private int dpadY;
 
         private void emit(int axis) {
             float level = axis == LT ? triggers.left() : triggers.right();
@@ -142,6 +173,40 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
             return hatX != null || hatY != null;
         }
 
+        void updateDpad(int key, boolean down) {
+            switch (key) {
+                case KeyEvent.KEYCODE_DPAD_LEFT: dpadX = down ? -1 : (dpadX < 0 ? 0 : dpadX); break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT: dpadX = down ? 1 : (dpadX > 0 ? 0 : dpadX); break;
+                case KeyEvent.KEYCODE_DPAD_UP: dpadY = down ? -1 : (dpadY < 0 ? 0 : dpadY); break;
+                case KeyEvent.KEYCODE_DPAD_DOWN: dpadY = down ? 1 : (dpadY > 0 ? 0 : dpadY); break;
+                default: return;
+            }
+            onNativeHat(id, 0, dpadX, dpadY);
+        }
+
+        void releaseAll() {
+            triggers.cancel();
+            dpadX = 0;
+            dpadY = 0;
+            onNativeHat(id, 0, 0, 0);
+            for (int axis = 0; axis < axes.length; axis++) {
+                onNativeJoy(id, axis, axis < LT ? 0.0f : -1.0f);
+            }
+            // A focus transition can omit Android's key-up callback. Release
+            // every SDL button so A/Start cannot remain latched after resume.
+            int[] keys = {
+                    KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y,
+                    KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+                    KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT,
+                    KeyEvent.KEYCODE_BUTTON_THUMBL, KeyEvent.KEYCODE_BUTTON_THUMBR,
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            };
+            for (int key : keys) onNativePadUp(id, key);
+            primed = false;
+        }
+
         // SDL calibrates axes using the first sample. Establish the released
         // values before forwarding the first press or stick movement.
         void prime() {
@@ -150,6 +215,16 @@ public final class DeadSpaceControllerManager extends SDLControllerManager {
                 onNativeJoy(id, axis, axis < LT ? 0.0f : -1.0f);
             }
             primed = true;
+        }
+    }
+
+    /** Small adapter that keeps this manager independent of MainActivity's package. */
+    private static final class GamepadInputProxy {
+        static boolean isGamepad(KeyEvent event) {
+            InputDevice device = event.getDevice();
+            return device != null && !device.isVirtual()
+                    && (device.supportsSource(InputDevice.SOURCE_GAMEPAD)
+                    || device.supportsSource(InputDevice.SOURCE_JOYSTICK));
         }
     }
 }
