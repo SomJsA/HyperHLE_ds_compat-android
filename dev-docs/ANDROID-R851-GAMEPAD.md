@@ -82,7 +82,10 @@ javac -d <out> tools/tests/DiagnosticLogTest.java android/app/src/main/java/org/
 java -cp <out> org.touchhle.android.DiagnosticLogTest
 ```
 
-### R8.5.2 XInput Pro · b15 candidate
+### R8.5.3 XInput Ultra · b16
+
+- Grabbing an object or switching weapons ends an active controller shot once. Check both holding RT and releasing it during the transition. The next shot requires a new press.
+- 抓取物体或切换武器时，手柄触发的持续射击应停止。分别测试持续扣住 RT 和切换时松开 RT。回到武器后要重新按下才会开火。
 
 With the default controls, press B to use kinesis on a visible target. While holding an object, hold LT and press RT once to throw. A held trigger must not send another throw or fire when the object leaves your hands. On the alternate fire layout, B remains available for the original held-object action.
 

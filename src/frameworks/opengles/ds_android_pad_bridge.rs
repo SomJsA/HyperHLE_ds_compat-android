@@ -194,6 +194,16 @@ fn abort(env: &mut Environment, w: u32, calls: [u32; 4]) {
     }
 }
 
+// Only a button-down we actually dispatched owns a stop. Check the live
+// player weapon and its native hold state before touching that weapon.
+fn stop_owned_fire(env: &mut Environment, p: u32, owned: Option<u32>) {
+    if let Some(id) = owned {
+        if let Some((w, _, calls)) = weapon(env, p).filter(|item| item.0 == id) {
+            abort(env, w, calls);
+        }
+    }
+}
+
 fn shoot(env: &mut Environment, s: &mut State, p: u32, input: Input, aiming: bool) {
     if !input.toggle && input.press.is_none() && !s.firing.active() {
         return;
@@ -367,7 +377,7 @@ fn shortcut(env: &mut Environment, hud: u32, p: u32, state: u32, turn: bool) {
 
 impl State {
     fn request_release(&mut self) {
-        let weapon = self.firing.held_weapon();
+        let weapon = self.firing.take_held_weapon();
         if self.aim_owned || weapon.is_some() {
             log!("[DSandroidPad] t_ms={} release=request lower={} stop={}",
                 pad::ms(), self.aim_owned, weapon.is_some());
@@ -379,7 +389,6 @@ impl State {
             });
         }
         self.aim_owned = false;
-        self.firing = Firing::default();
     }
 
     fn release_if_live(&mut self, env: &mut Environment, live: Option<u32>, raising: bool) {
@@ -400,11 +409,7 @@ impl State {
             log!("[DSandroidPad] t_ms={} release=owner_changed", pad::ms());
             return;
         }
-        if let Some(id) = pending.weapon.take() {
-            if let Some((w, _, calls)) = weapon(env, p).filter(|item| item.0 == id) {
-                abort(env, w, calls);
-            }
-        }
+        stop_owned_fire(env, p, pending.weapon.take());
         if !pending.lower || raising {
             log!("[DSandroidPad] t_ms={} release=no_lower raising={}", pad::ms(), raising);
             return;
@@ -459,8 +464,12 @@ impl State {
             self.request_release();
         }
         self.release_if_live(env, Some(p), input.raise);
+        // RT-up can arrive on the same frame as a grab or weapon switch.
+        // End the old shot before the shortcut can consume that frame.
+        if state == 0x12 || input.weapon.is_some() {
+            stop_owned_fire(env, p, self.firing.take_held_weapon());
+        }
         if let Some(index) = input.weapon {
-            self.firing = Firing::default();
             select_weapon(env, hud, index);
             return;
         }
@@ -517,9 +526,10 @@ impl State {
         // Consume only a fresh RT edge, before filtering weapon presses.
         if state == 0x12 {
             self.raise_wait = 0;
-            self.firing = Firing::default();
             if input.aim && input.press == Some(pad::Mode::Current) {
-                let sent = action(env, self, p);
+                // A guest call above may have already ended kinesis. Do not
+                // reinterpret this edge as a weapon shot in the new state.
+                let sent = field(env, p, 0x208) == Some(0x12) && action(env, self, p);
                 log!(
                     "[DSandroidPad] kinesis dispatched={} state={:#x} next_state={:?} t_ms={}",
                     sent,

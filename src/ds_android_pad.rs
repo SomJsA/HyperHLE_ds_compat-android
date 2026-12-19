@@ -202,6 +202,11 @@ impl Firing {
         self.weapon.filter(|_| self.fired && self.held.is_some())
     }
 
+    /// Consume the fire session exactly once, discarding any buffered shot.
+    pub fn take_held_weapon(&mut self) -> Option<u32> {
+        std::mem::take(self).held_weapon()
+    }
+
     pub fn active(&self) -> bool {
         self.held.is_some() || self.target.is_some()
     }
@@ -322,6 +327,25 @@ mod tests {
         input.set_aim(false);
         assert!(fire.update(gun(), input.take_frame()).stop);
         assert_eq!(fire.held_weapon(), None);
+    }
+
+    #[test]
+    fn leaving_weapon_mode_stops_owned_fire_once_and_discards_buffered_taps() {
+        for ready in [true, false] {
+            let mut fire = Firing::default();
+            let mut input = aimed();
+            input.fire_control(true, true, true);
+            assert_eq!(fire.update(Weapon { ready, ..gun() }, input.take_frame()).fire, ready);
+            assert_eq!(fire.take_held_weapon(), ready.then_some(gun().id));
+            assert_eq!(fire.take_held_weapon(), None);
+            assert!(!fire.active());
+            // RT is still physically down. Returning to weapon mode cannot fire it.
+            assert_eq!(fire.update(gun(), input.take_frame()), Effects::default());
+            input.fire_control(true, true, false);
+            assert_eq!(fire.update(gun(), input.take_frame()), Effects::default());
+            input.fire_control(true, true, true);
+            assert!(fire.update(gun(), input.take_frame()).fire);
+        }
     }
 
     #[test]
