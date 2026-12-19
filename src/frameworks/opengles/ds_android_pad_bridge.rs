@@ -515,6 +515,24 @@ impl State {
         if !aiming && self.raise_wait == 0 && !self.aim_owned {
             input.press = None;
         }
+        // State 0x12 is the game's held-object state.  The original touch
+        // path uses action 0x06 here to throw the object, while the native
+        // aiming byte remains zero.  Treating RT as an ordinary weapon shot
+        // therefore drops the press before it reaches the game's action
+        // forwarder.  Route only the Current trigger through the same
+        // action-6 path and clear the firing edge after the dispatch.
+        if state == 0x12 && input.press == Some(pad::Mode::Current) {
+            let sent = action(env, self, p);
+            log!(
+                "[DSandroidPad] kinesis dispatched={} state={:#x} native_aim={:?}",
+                sent,
+                state,
+                byte(env, p, 0x1e1)
+            );
+            self.firing = Firing::default();
+            self.owner = Some(p);
+            return;
+        }
         shoot(env, self, p, input, aiming);
         if input.idle() {
             self.owner = None;

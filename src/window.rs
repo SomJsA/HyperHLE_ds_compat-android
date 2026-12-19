@@ -1095,6 +1095,12 @@ fn ds_look_anchor() -> (f32, f32) {
         .unwrap_or((240.0, 160.0))
 }
 
+// A very short right-stick pulse must not become a synthetic tap.  Android
+// delivers small axis samples while a Bluetooth stick settles at centre.  The
+// guest touch UI treats a down/up pair at the same point as a tap, which can
+// raise the weapon or fire while the player is only trying to look.
+const DS_CONTROLLER_LOOK_START_THRESHOLD: f32 = 3.0;
+
 /// `TOUCHHLE_DS_FPS_CAP=<fps>`: upper bound on the presented frame rate
 /// (e.g. `120` on a 165 Hz display, `60` to keep the original feel, or unset for
 /// "as fast as the machine can", which is what `TOUCHHLE_DS_VSYNC=0` is for).
@@ -1932,8 +1938,15 @@ impl Window {
             }
             if want {
                 let (ax, ay) = self.ds_look_accum;
+                let controller_look_pending = self.controller_look_pending;
                 self.controller_look_pending = false;
                 if !self.ds_look_dragging {
+                    if controller_look_pending
+                        && ax.hypot(ay) < DS_CONTROLLER_LOOK_START_THRESHOLD
+                    {
+                        self.ds_look_accum = (0.0, 0.0);
+                        continue;
+                    }
                     let (lx, ly) = ds_look_anchor();
                     let start = transform_input_coords(self, (lx, ly), true);
                     self.event_queue
