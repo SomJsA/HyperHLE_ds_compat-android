@@ -17,7 +17,7 @@ final class DiagnosticLog {
     private static final int HEAD = 128 * 1024, TAIL = 2 * 1024 * 1024;
     private static final int MAX_LINE = 640;
     private static final Pattern MODULE = Pattern.compile("^touchHLE(?:::[a-zA-Z0-9_]+)*: ");
-    private static final Pattern VERSION = Pattern.compile("touchHLE [a-zA-Z0-9.+_-]{1,64}");
+    private static final Pattern VERSION = Pattern.compile("touchHLE [a-zA-Z0-9.+_-]{1,64}(?: XInput Ultra)?");
     private static final Pattern PRINTABLE = Pattern.compile("[ -~]+");
     private static final Pattern TAG = Pattern.compile(
             "^\\[(DSandroidPad|DSpad|DSaim|DSrender|DSmsaa|DSgl|DSviewport|DSwindow|DSpresent|DSstall|DSskin)\\] ");

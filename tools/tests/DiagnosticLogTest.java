@@ -25,6 +25,11 @@ public final class DiagnosticLogTest {
             check(DiagnosticLog.read(root) == null, "missing log");
             Files.createFile(file.toPath());
             check(DiagnosticLog.read(root) == null, "empty log");
+            // Retain the release label, never an arbitrary trailing name.
+            String ultra = "touchHLE R8.5.3 XInput Ultra";
+            Files.write(file.toPath(), (ultra + " PrivateOwner\r\n" + ultra + "\r\n").getBytes(StandardCharsets.UTF_8));
+            String header = DiagnosticLog.read(root);
+            check(header != null && header.contains(ultra) && !header.contains("PrivateOwner"), "XInput Ultra header");
             String source = "touchHLE R8.5.1\r\n"
                     + "touchHLE::window: New controller connected: PrivateOwner's pad\r\n"
                     + "touchHLE::window: [DSandroidPad] t_ms=101 edge=LT sdl=Some(16383) lt=true\r\n"
