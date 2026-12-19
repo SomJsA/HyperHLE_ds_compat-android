@@ -1026,7 +1026,8 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                 echo!("User requested quit, exiting.");
                 ui_application::exit(env);
             }
-            Event::TouchesDown(..) | Event::TouchesMove(..) | Event::TouchesUp(..) => {
+            Event::TouchesDown(..) | Event::TouchesMove(..) | Event::TouchesUp(..)
+            | Event::TouchesCancelled(..) => {
                 ui_touch::handle_event(env, event)
             }
             Event::AppWillResignActive => {

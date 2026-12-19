@@ -81,3 +81,13 @@ After the issue, return to the launcher **before starting another game**. Keep y
 javac -d <out> tools/tests/DiagnosticLogTest.java android/app/src/main/java/org/touchhle/android/DiagnosticLog.java
 java -cp <out> org.touchhle.android.DiagnosticLogTest
 ```
+
+### R8.5.2 XInput Pro · b15 candidate
+
+With the default controls, press B to use kinesis on a visible target. While holding an object, hold LT and press RT once to throw. A held trigger must not send another throw or fire when the object leaves your hands. On the alternate fire layout, B remains available for the original held-object action.
+
+默认布局下，面对可用目标按 B 抓取。持物时按住 LT，再按一次 RT 投掷。持续扣住 RT 不应在投出后自动开枪。另一种射击布局仍可按 B 触发原有的持物动作。
+
+- Only synthetic camera gestures use cancellation on release, recenter and focus loss. Normal touchscreen, menu and fire taps keep their existing end events. Test short flicks, slow tracking and maximum gain while holding LT with RT untouched.
+- An input log entry containing `kinesis dispatched=true` records a call to the original action handler. Check the result in the game separately. `next_state` is an immediate sample and may precede animation or a state change.
+- If input appears frozen, check the touchscreen during the same interval. Export the TXT before the next Play and note the scene, controller model and whether sound or animation continued.

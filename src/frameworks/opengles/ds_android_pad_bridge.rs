@@ -512,26 +512,30 @@ impl State {
                 pad::ms(), input.raise, input.press, aiming, self.aim_owned, state);
         }
         hold(env, self, input.aim && self.aim_owned && aiming);
+        // Match the B/F held-object action in gles_guest. A player can
+        // already hold an object when LT is pressed, with no weapon aim.
+        // Consume only a fresh RT edge, before filtering weapon presses.
+        if state == 0x12 {
+            self.raise_wait = 0;
+            self.firing = Firing::default();
+            if input.aim && input.press == Some(pad::Mode::Current) {
+                let sent = action(env, self, p);
+                log!(
+                    "[DSandroidPad] kinesis dispatched={} state={:#x} next_state={:?} t_ms={}",
+                    sent,
+                    state,
+                    field(env, p, 0x208),
+                    pad::ms()
+                );
+            }
+            if input.idle() {
+                self.owner = None;
+                self.forwarder = None;
+            }
+            return;
+        }
         if !aiming && self.raise_wait == 0 && !self.aim_owned {
             input.press = None;
-        }
-        // State 0x12 is the game's held-object state.  The original touch
-        // path uses action 0x06 here to throw the object, while the native
-        // aiming byte remains zero.  Treating RT as an ordinary weapon shot
-        // therefore drops the press before it reaches the game's action
-        // forwarder.  Route only the Current trigger through the same
-        // action-6 path and clear the firing edge after the dispatch.
-        if state == 0x12 && input.press == Some(pad::Mode::Current) {
-            let sent = action(env, self, p);
-            log!(
-                "[DSandroidPad] kinesis dispatched={} state={:#x} native_aim={:?}",
-                sent,
-                state,
-                byte(env, p, 0x1e1)
-            );
-            self.firing = Firing::default();
-            self.owner = Some(p);
-            return;
         }
         shoot(env, self, p, input, aiming);
         if input.idle() {

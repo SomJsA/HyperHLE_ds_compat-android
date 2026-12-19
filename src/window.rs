@@ -551,6 +551,8 @@ pub enum Event {
     TouchesDown(HashMap<FingerId, Coords>),
     TouchesMove(HashMap<FingerId, Coords>),
     TouchesUp(HashMap<FingerId, Coords>),
+    /// End synthetic look without triggering a tap on release or recenter.
+    TouchesCancelled(HashMap<FingerId, Coords>),
     /// User pressed F12, requesting that execution be paused and the debugger
     /// take over.
     EnterDebugger,
@@ -1881,6 +1883,10 @@ impl Window {
                     self.ds_look_accum.1 += y * elapsed * 1080.0 * gy;
                     self.controller_look_pending = true;
                 }
+            } else if self.controller_look_pending {
+                // A deferred move belongs only to the current gameplay view.
+                self.controller_look_pending = false;
+                self.ds_look_accum = (0.0, 0.0);
             }
         }
 
@@ -1941,23 +1947,31 @@ impl Window {
                 let controller_look_pending = self.controller_look_pending;
                 self.controller_look_pending = false;
                 if !self.ds_look_dragging {
-                    if controller_look_pending
-                        && ax.hypot(ay) < DS_CONTROLLER_LOOK_START_THRESHOLD
+                    // Keep coherent low-speed movement across polls. A neutral
+                    // sample clears it below, so separate pulses never add up.
+                    if !controller_look_pending
+                        || ax.hypot(ay) >= DS_CONTROLLER_LOOK_START_THRESHOLD
                     {
-                        self.ds_look_accum = (0.0, 0.0);
-                        continue;
+                        let (lx, ly) = ds_look_anchor();
+                        let start = transform_input_coords(self, (lx, ly), true);
+                        self.event_queue
+                            .push_back(Event::TouchesDown(HashMap::from([(FingerId::Look, start)])));
+                        self.ds_look_position = (lx, ly);
+                        self.ds_look_dragging = true;
+                        // Flush even a one-sample flick on the next poll, after
+                        // the guest has seen the initial touch.
+                        self.controller_look_pending = controller_look_pending;
                     }
-                    let (lx, ly) = ds_look_anchor();
-                    let start = transform_input_coords(self, (lx, ly), true);
-                    self.event_queue
-                        .push_back(Event::TouchesDown(HashMap::from([(FingerId::Look, start)])));
-                    self.ds_look_position = (lx, ly);
-                    self.ds_look_dragging = true;
-                    // Preserve this frame's motion; apply it after the touch has
-                    // been established for at least one frame.
-                    self.ds_look_accum = (ax, ay);
                 } else if ax.abs() >= 0.05 || ay.abs() >= 0.05 {
                     let (lx, ly) = ds_look_anchor();
+                    // At high gain even the first delta can overshoot the
+                    // drag region. Limit one step, preserving its direction.
+                    let (ax, ay) = if controller_look_pending {
+                        let scale = (ax.abs() / 111.0).max(ay.abs() / 91.0).max(1.0);
+                        (ax / scale, ay / scale)
+                    } else {
+                        (ax, ay)
+                    };
                     let target = (
                         (self.ds_look_position.0 + ax).clamp(12.0, 468.0),
                         (self.ds_look_position.1 + ay).clamp(12.0, 308.0),
@@ -1967,7 +1981,7 @@ impl Window {
                     if reached_edge {
                         let current = transform_input_coords(self, self.ds_look_position, true);
                         let centre = transform_input_coords(self, (lx, ly), true);
-                        self.event_queue.push_back(Event::TouchesUp(HashMap::from([(
+                        self.event_queue.push_back(Event::TouchesCancelled(HashMap::from([(
                             FingerId::Look,
                             current,
                         )])));
@@ -1978,6 +1992,7 @@ impl Window {
                             )])));
                         self.ds_look_position = (lx, ly);
                         self.ds_look_accum = (ax, ay);
+                        self.controller_look_pending = controller_look_pending;
                     } else {
                         let coords = transform_input_coords(self, target, true);
                         self.event_queue
@@ -1995,10 +2010,11 @@ impl Window {
                 if self.ds_look_dragging {
                     let coords = transform_input_coords(self, self.ds_look_position, true);
                     self.event_queue
-                        .push_back(Event::TouchesUp(HashMap::from([(FingerId::Look, coords)])));
+                        .push_back(Event::TouchesCancelled(HashMap::from([(FingerId::Look, coords)])));
                     self.ds_look_dragging = false;
                 }
                 self.ds_look_accum = (0.0, 0.0);
+                self.controller_look_pending = false;
             }
         }
         if !self.ds_script.is_empty() {
@@ -2227,7 +2243,7 @@ impl Window {
                     if self.ds_look_dragging {
                         let coords = transform_input_coords(self, self.ds_look_position, true);
                         self.event_queue
-                            .push_back(Event::TouchesUp(HashMap::from([(FingerId::Look, coords)])));
+                            .push_back(Event::TouchesCancelled(HashMap::from([(FingerId::Look, coords)])));
                         self.ds_look_dragging = false;
                     }
                     continue;
@@ -3714,6 +3730,7 @@ impl Window {
             Event::TouchesDown(m) => ("rawdown", m),
             Event::TouchesMove(m) => ("rawmove", m),
             Event::TouchesUp(m) => ("rawup", m),
+            Event::TouchesCancelled(m) => ("rawcancel", m),
             _ => return,
         };
         let frame = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
