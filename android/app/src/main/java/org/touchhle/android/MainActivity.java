@@ -463,7 +463,40 @@ public class MainActivity extends SDLActivity {
             }
             return true;
         }
+        // Some Bluetooth stacks deliver face/shoulder buttons through the
+        // Activity dispatch path while the SDL surface has temporarily lost
+        // Android focus.  Forward those physical controller events directly
+        // to SDL once.  This keeps A available to the Rust frontend scanner
+        // (CARD_* / BTN_OK / BTN_CONTINUE) and to normal gameplay, without
+        // turning touchscreen or keyboard input into a controller action.
+        if (forwardGamepadButtonToSdl(event, button)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean forwardGamepadButtonToSdl(KeyEvent event, int button) {
+        if (mSurface == null || !GamepadInput.isGamepad(event)) return false;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BUTTON_X:
+            case KeyEvent.KEYCODE_BUTTON_Y:
+            case KeyEvent.KEYCODE_BUTTON_L1:
+            case KeyEvent.KEYCODE_BUTTON_R1:
+            case KeyEvent.KEYCODE_BUTTON_THUMBL:
+            case KeyEvent.KEYCODE_BUTTON_THUMBR:
+                break;
+            default:
+                return false;
+        }
+        if (button < 0) return false;
+        boolean handled = SDLActivity.handleKeyEvent(
+                mSurface, event.getKeyCode(), event, null);
+        if (handled && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0) {
+            Log.i(TAG, "[DSpad] direct SDL button=" + button
+                    + " key=" + event.getKeyCode());
+        }
+        return handled;
     }
 
     private boolean handlePauseDialogGamepad(KeyEvent event, int button) {
