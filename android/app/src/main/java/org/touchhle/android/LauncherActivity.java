@@ -966,6 +966,16 @@ public class LauncherActivity extends Activity {
 
         LinearLayout diagnosticPanel=advancedGroup(advancedContainer,L("诊断"));
         addLogExport(diagnosticPanel);
+        TextView textureCacheWarning = text(
+                LauncherLanguage.text(
+                        "只清理可再生的 PVRTC 解码缓存和内置纹理展开缓存。不会删除存档、原始 IPA、vandal.marker 或画质设置。请先退出游戏，清理后下次启动会重新生成纹理。",
+                        "Only generated PVRTC decode and bundled-texture caches are removed. Saves, the original IPA, vandal.marker and graphics settings are kept. Exit the game first; textures will be rebuilt on the next launch."),
+                13, COLOR_MUTED, false);
+        textureCacheWarning.setLineSpacing(0f, 1.08f);
+        textureCacheWarning.setPadding(0, dp(4), 0, dp(6));
+        diagnosticPanel.addView(textureCacheWarning);
+        Button clearTextureCaches = addCycleButton(diagnosticPanel, "", v -> confirmClearTextureCaches());
+        clearTextureCaches.setText(LauncherLanguage.text("完全清理纹理缓存", "Clear all generated texture caches"));
         logsToggle = addToggle(diagnosticPanel,
                 L("详细调试日志"),
                 L("开启投影、雾、draw、纹理和 FPS 日志；会增加 CPU 与 logcat 负载。"),
@@ -1550,6 +1560,35 @@ private LinearLayout pageColumn(){
     private void addLogExport(LinearLayout rows) {
         Button export = addCycleButton(rows, "", view -> diagnosticExport.show(this));
         export.setText(LauncherLanguage.text("导出游戏日志 (.txt)", "Export game log (.txt)"));
+    }
+
+    private void confirmClearTextureCaches() {
+        new AlertDialog.Builder(this)
+                .setTitle(LauncherLanguage.text("完全清理纹理缓存？", "Clear all generated texture caches?"))
+                .setMessage(LauncherLanguage.text(
+                        "此操作会删除已生成的 PVRTC 解码缓存和内置纹理展开缓存。不会删除存档、原始 IPA、vandal.marker 或画质设置。请先退出游戏，下一次启动可能需要重新生成纹理并暂时变慢。操作不可撤销。",
+                        "This removes generated PVRTC decode and bundled-texture extraction caches. It does not remove saves, the original IPA, vandal.marker or graphics settings. Exit the game first; the next launch may rebuild textures and be slower temporarily. This cannot be undone."))
+                .setNegativeButton(LauncherLanguage.text("取消", "Cancel"), null)
+                .setPositiveButton(LauncherLanguage.text("清理", "Clear"), (dialog, which) -> clearTextureCaches())
+                .show();
+    }
+
+    private void clearTextureCaches() {
+        try {
+            RuntimeStorage.requireGameStopped(this);
+            TextureCacheMaintenance.Summary summary =
+                    TextureCacheMaintenance.clearGeneratedCaches(RuntimeStorage.requireCompatible(this));
+            String message = LauncherLanguage.text(
+                    "已清理 " + summary.files + " 个缓存文件（" + summary.bytes + " 字节）。",
+                    "Cleared " + summary.files + " cache files (" + summary.bytes + " bytes).");
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        } catch (IOException error) {
+            new AlertDialog.Builder(this)
+                    .setTitle(LauncherLanguage.text("未清理纹理缓存", "Texture caches were not cleared"))
+                    .setMessage(error.getMessage())
+                    .setPositiveButton(LauncherLanguage.text("确定", "OK"), null)
+                    .show();
+        }
     }
 
     private View gamepadPage() {

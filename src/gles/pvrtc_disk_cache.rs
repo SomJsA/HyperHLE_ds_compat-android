@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -54,9 +54,56 @@ fn cache() -> Option<&'static Mutex<DiskCache>> {
 }
 
 pub(crate) fn maintain_existing() {
-    if crate::paths::user_data_base_path().join(DIRECTORY).exists() {
+    if matches!(std::env::var("TOUCHHLE_CLEAR_PVRTC_CACHE").as_deref(), Ok("1")) {
+        match clear_existing() {
+            Ok(bytes) if bytes != 0 => {
+                log!("PVRTC disk cache: cleared {bytes} bytes before launch")
+            }
+            Ok(_) => {}
+            Err(error) => log!("PVRTC disk cache clear failed: {error}"),
+        }
+    } else if crate::paths::user_data_base_path().join(DIRECTORY).exists() {
         let _ = cache();
     }
+}
+
+/// Remove generated PVRTC files before a new game launch.
+///
+/// Callers must ensure the game is stopped first. Unknown files are retained,
+/// and linked entries are rejected so a debug cleanup cannot escape the cache
+/// directory. The Android launcher has a bilingual confirmation button which
+/// also clears its bundled-texture extraction directory. Other frontends can
+/// request this PVRTC-only part by setting `TOUCHHLE_CLEAR_PVRTC_CACHE=1`.
+fn clear_existing() -> io::Result<u64> {
+    let root = crate::paths::user_data_base_path().join(DIRECTORY);
+    if !root.exists() {
+        return Ok(0);
+    }
+    let metadata = fs::symlink_metadata(&root)?;
+    if linked(&metadata) || !metadata.is_dir() {
+        return Err(io::Error::other("unexpected PVRTC cache directory"));
+    }
+    let mut removed = 0;
+    for item in fs::read_dir(&root)? {
+        let item = item?;
+        let path = item.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if linked(&metadata) {
+            return Err(io::Error::other("linked PVRTC cache entry"));
+        }
+        let file_name = item.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name == ".pvrtc-cache-lock" {
+            continue;
+        }
+        if metadata.is_file() && (entry_size(name).is_some() || name.ends_with(".tmp")) {
+            removed += metadata.len();
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(removed)
 }
 
 fn filename(key: u64, is_2bit: bool, opaque: bool, width: u32, height: u32) -> String {
@@ -249,7 +296,13 @@ impl DiskCache {
         } else if fs::symlink_metadata(&path).is_ok() {
             return Ok(());
         }
-        self.trim(bytes, 1)?;
+        // Existing entries are trimmed at startup. Never delete cache files
+        // synchronously during gameplay when the budget is reached. Skipping
+        // this optional write avoids a long filesystem stall in busy scenes;
+        // the next launch will reclaim old entries before opening the cache.
+        if self.bytes + bytes > self.budget || self.entries.len() + 1 > MAX_FILES {
+            return Ok(());
+        }
         let tmp = path.with_extension("tmp");
         let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut buffer = Vec::with_capacity(bytes as usize);
