@@ -30,6 +30,36 @@ if (touchHleReleaseTag && !(touchHleReleaseTag ==~ /[A-Za-z0-9.-]{1,40}/)) {
     throw new GradleException('Invalid release tag')
 }
 def prebuiltNativeDir = project.findProperty('touchHlePrebuiltNativeDir')
+def touchHlePreparedAssetsDir = project.findProperty('touchHlePreparedAssets')
+        ? file(project.property('touchHlePreparedAssets'))
+        : file('src/main/assets')
+// The repository keeps several large runtime directories as placeholders so a
+// checkout stays small. Never let an assemble task silently package those
+// placeholders. Missing dylibs produce a native panic on the first IPA load,
+// which is later presented to the user as the generic "touchHLE crashed!" box.
+if (gradle.startParameter.taskNames.any { it.toLowerCase().contains('assemble') }) {
+    def requiredRuntimeAssets = [
+            'touchHLE_dylibs/libsqlite3.dylib',
+            'touchHLE_dylibs/libz.1.2.3.dylib',
+            'touchHLE_fonts/NotoSansSC-Regular.otf',
+            'touchHLE_fonts/NotoSansJP-Regular.otf',
+            'touchHLE_default_options.txt'
+    ]
+    def missingRuntimeAssets = requiredRuntimeAssets.findAll {
+        !new File(touchHlePreparedAssetsDir, it).isFile()
+    }
+    def bundledDir = new File(touchHlePreparedAssetsDir, 'touchHLE_bundled')
+    def stagedBundledAssets = bundledDir.isDirectory()
+            ? bundledDir.listFiles().findAll { it.name.endsWith('.r7-stage') || it.name.endsWith('.stage') || it.name.endsWith('.tmp') }
+            : []
+    if (!missingRuntimeAssets.isEmpty() || !stagedBundledAssets.isEmpty()) {
+        throw new GradleException(
+                "Android runtime assets are not materialized or contain staging files. " +
+                "Missing=${missingRuntimeAssets}; staging=${stagedBundledAssets*.name}. " +
+                "Run tools/materialize-android-assets.ps1 or provide -PtouchHlePreparedAssets."
+        )
+    }
+}
 def explicitApplicationIdSuffix =
         (project.findProperty('touchHleApplicationIdSuffix') ?: '').toString()
 if (explicitApplicationIdSuffix && !explicitApplicationIdSuffix.startsWith('.')) {
