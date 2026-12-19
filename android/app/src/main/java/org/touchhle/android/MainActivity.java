@@ -44,6 +44,7 @@ import android.view.PixelCopy;
 
 import org.libsdl.app.DeadSpaceControllerManager;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 import org.libsdl.app.SDLSurface;
 
 import java.io.File;
@@ -489,8 +490,17 @@ public class MainActivity extends SDLActivity {
                 return false;
         }
         if (button < 0) return false;
-        boolean handled = SDLActivity.handleKeyEvent(
-                mSurface, event.getKeyCode(), event, null);
+        // Bypass the View focus chain first.  SDL's normal helper checks
+        // isDeviceSDLJoystick() before it forwards the event, and that check
+        // can briefly be false during a Bluetooth reconnect or Activity
+        // focus transition even though the fixed controller adapter is ready.
+        int nativeResult = event.getAction() == KeyEvent.ACTION_DOWN
+                ? SDLControllerManager.onNativePadDown(event.getDeviceId(), event.getKeyCode())
+                : SDLControllerManager.onNativePadUp(event.getDeviceId(), event.getKeyCode());
+        boolean handled = nativeResult == 0;
+        if (!handled) {
+            handled = SDLActivity.handleKeyEvent(mSurface, event.getKeyCode(), event, null);
+        }
         if (handled && event.getAction() == KeyEvent.ACTION_DOWN
                 && event.getRepeatCount() == 0) {
             Log.i(TAG, "[DSpad] direct SDL button=" + button
