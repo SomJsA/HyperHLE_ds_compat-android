@@ -112,7 +112,7 @@ pub fn main() {
             .join("libc++_shared.so");
         let same_file = std::fs::canonicalize(&lib_path).ok()
             == std::fs::canonicalize(&package_lib_path).ok();
-        if !same_file {
+        if !same_file && !package_lib_path.exists() {
             std::fs::copy(lib_path, package_lib_path).unwrap();
         }
     }
