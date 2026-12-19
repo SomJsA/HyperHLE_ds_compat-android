@@ -54,8 +54,8 @@ impl Button {
     }
 }
 
-/// The original chapter carousel uses `CARD_0`/`CARD_1` style IDs for the
-/// visible cards, while the surrounding buttons use `BTN_*`. Keep the
+/// The original chapter carousel uses `CHAPTER_01`/`CHAPTER_02` style IDs for
+/// the visible cards, while the surrounding buttons use `BTN_*`. Keep the
 /// whitelist narrow so descriptive text never becomes a focus target.
 pub fn navigable_id(id: &str) -> bool {
     if id.starts_with("BTN_") {
@@ -64,12 +64,12 @@ pub fn navigable_id(id: &str) -> bool {
         // still invoke the native arrows at a row edge.
         return true;
     }
-    let Some(number) = id.strip_prefix("CARD_") else {
+    let Some(number) = id.strip_prefix("CHAPTER_") else {
         return false;
     };
-    !number.is_empty()
+    number.len() == 2
         && number.as_bytes().iter().all(u8::is_ascii_digit)
-        && number.parse::<u8>().is_ok_and(|n| n < 12)
+        && number.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
 }
 
 // Side effects are applied by the guest thread only after validating both
@@ -251,14 +251,14 @@ mod tests {
 
     #[test]
     fn chapter_cards_are_focusable_but_their_descriptions_are_not() {
-        assert!(navigable_id("CARD_0"));
-        assert!(navigable_id("CARD_11"));
+        assert!(navigable_id("CHAPTER_01"));
+        assert!(navigable_id("CHAPTER_12"));
         assert!(b("BTN_OK", 0., 0.).selectable());
         assert!(b("BTN_CONTINUE", 0., 0.).selectable());
         assert!(!b("BTN_ARROW_LEFT", 0., 0.).selectable());
         assert!(!b("BTN_ARROW_RIGHT", 0., 0.).selectable());
-        assert!(!navigable_id("CARD_01_DESC"));
-        assert!(!navigable_id("CARD_12"));
+        assert!(!navigable_id("CHAPTER_01_DESC"));
+        assert!(!navigable_id("CHAPTER_13"));
         assert!(!navigable_id("PROFILE1_NAME"));
     }
 }
