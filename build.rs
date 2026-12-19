@@ -98,18 +98,23 @@ pub fn main() {
         let sysroot_libs_path =
             PathBuf::from(std::env::var_os("CARGO_NDK_SYSROOT_LIBS_PATH").unwrap());
         let lib_path = sysroot_libs_path.join("libc++_shared.so");
-        std::fs::copy(
-            lib_path,
-            // cargo-ndk as invoked by cargo-ndk-android-gradle actually
-            // copies from the target directory, using this hacky path
-            // concatenation approach. :(
-            package_root
-                .join("target")
-                .join(std::env::var("TARGET").unwrap())
-                .join(std::env::var("PROFILE").unwrap())
-                .join("libc++_shared.so"),
-        )
-        .unwrap();
+        // cargo-ndk as invoked by cargo-ndk-android-gradle actually
+        // copies from the target directory, using this hacky path
+        // concatenation approach. On a worktree whose target directory is
+        // a junction, the source and destination can resolve to the same
+        // file. Windows rejects copying a file onto itself with
+        // ERROR_ACCESS_DENIED, so leave an already identical destination in
+        // place and only copy when the paths differ.
+        let package_lib_path = package_root
+            .join("target")
+            .join(std::env::var("TARGET").unwrap())
+            .join(std::env::var("PROFILE").unwrap())
+            .join("libc++_shared.so");
+        let same_file = std::fs::canonicalize(&lib_path).ok()
+            == std::fs::canonicalize(&package_lib_path).ok();
+        if !same_file {
+            std::fs::copy(lib_path, package_lib_path).unwrap();
+        }
     }
 
     // Only the checked opt-in skinning hooks reference this leaf kernel.
