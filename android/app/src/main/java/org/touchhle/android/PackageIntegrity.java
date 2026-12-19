@@ -25,6 +25,29 @@ final class PackageIntegrity {
         return apk.getCanonicalPath()+"|"+apk.length()+"|"+apk.lastModified()+"|"
                 +context.getPackageManager().getPackageInfo(context.getPackageName(),0).lastUpdateTime+"|"+BuildConfig.RELEASE_TAG;
     }
+    /**
+     * Returning to the launcher is asynchronous. MainActivity gives the game
+     * process a short flush window before it exits, so an immediate second
+     * launch must wait for that process instead of reporting a package failure.
+     */
+    private static void waitForGameStopped(Context context) throws Exception {
+        final long deadline = System.currentTimeMillis() + 5000L;
+        IOException last = null;
+        while (true) {
+            try {
+                RuntimeStorage.requireGameStopped(context);
+                return;
+            } catch (IOException error) {
+                last = error;
+                if (System.currentTimeMillis() >= deadline) throw last;
+                try { Thread.sleep(100L); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Integrity check cancelled while waiting for the previous game process", interrupted);
+                }
+            }
+        }
+    }
     static void add(Activity activity,LinearLayout parent) {
         Button button=new Button(activity);button.setAllCaps(false);
         button.setText(t("检查安装包与内置资源","Verify package and bundled resources"));
@@ -46,7 +69,7 @@ final class PackageIntegrity {
         Thread worker=new Thread(()->{
             String stage="package",sha=cache.getString("sha256","");
             try {
-                RuntimeStorage.requireGameStopped(context);
+                waitForGameStopped(context);
                 String identity=stamp(context,apk);
                 if(force||!identity.equals(cache.getString("verified",""))) {
                     PackageIntegrityCore.Result result=PackageIntegrityCore.verify(apk);sha=result.apkSha256;

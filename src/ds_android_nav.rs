@@ -41,6 +41,8 @@ impl Button {
                     | "BTN_DELETE"
                     | "BTN_HOME"
                     | "BTN_PLAY_PAUSE"
+                    | "BTN_ARROW_LEFT"
+                    | "BTN_ARROW_RIGHT"
             )
     }
     pub fn center(&self) -> (f32, f32) {
@@ -54,6 +56,9 @@ impl Button {
 /// descriptive text such as `CHAPTER_01_DESC` never becomes a focus target.
 pub fn navigable_id(id: &str) -> bool {
     if id.starts_with("BTN_") {
+        // Keep every native button in the scan list. Button::selectable
+        // decides which controls receive focus, while the chapter pager can
+        // still invoke the native arrows at a row edge.
         return true;
     }
     let Some(number) = id.strip_prefix("CHAPTER_") else {
@@ -245,6 +250,8 @@ mod tests {
     fn chapter_cards_are_focusable_but_their_descriptions_are_not() {
         assert!(navigable_id("CHAPTER_01"));
         assert!(navigable_id("CHAPTER_12"));
+        assert!(!b("BTN_ARROW_LEFT", 0., 0.).selectable());
+        assert!(!b("BTN_ARROW_RIGHT", 0., 0.).selectable());
         assert!(!navigable_id("CHAPTER_01_DESC"));
         assert!(!navigable_id("CHAPTER_13"));
         assert!(!navigable_id("PROFILE1_NAME"));

@@ -439,16 +439,21 @@ public class MainActivity extends SDLActivity {
         int button = GamepadInput.button(event);
         if (handlePauseDialogGamepad(event, button)) return true;
         if (DeadSpaceControllerManager.handleDpadKey(event)) return true;
-        if (handleGamepadPause(event, button) || DeadSpaceControllerManager.handleTriggerKey(event)) return true;
         if (button == 7) {
-            // Select/Back is the host-level back action. Consume it here so it
-            // cannot also reach SDL and produce a second pause/return action.
+            // Select/Back is the host-level return action. Start is reserved
+            // for the in-game pause page. Keeping these paths separate avoids
+            // one physical button both pausing the guest and returning through
+            // the Android launcher layer.
             if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0) {
                 if (pauseDialog != null && pauseDialog.isShowing()) pauseDialog.cancel();
-                else onBackPressed();
+                else {
+                    pauseForMenu();
+                    confirmReturnToLauncher();
+                }
             }
             return true;
         }
+        if (handleGamepadPause(event, button) || DeadSpaceControllerManager.handleTriggerKey(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP
                     && event.getRepeatCount() == 0) {
@@ -496,10 +501,33 @@ public class MainActivity extends SDLActivity {
             View focus = pauseDialog.getWindow() == null ? null
                     : pauseDialog.getWindow().getDecorView().findFocus();
             View next = focus == null ? null : focus.focusSearch(direction);
+            if (next == null || !next.isFocusable() || !next.isShown()) {
+                ArrayList<View> controls = new ArrayList<>();
+                if (pauseDialog.getWindow() != null) {
+                    collectPauseControls(pauseDialog.getWindow().getDecorView(), controls);
+                }
+                int index = focus == null ? -1 : controls.indexOf(focus);
+                boolean forward = direction == View.FOCUS_DOWN || direction == View.FOCUS_RIGHT;
+                if (!controls.isEmpty()) {
+                    if (index < 0) index = forward ? -1 : controls.size();
+                    int candidate = forward ? index + 1 : index - 1;
+                    if (candidate >= 0 && candidate < controls.size()) next = controls.get(candidate);
+                }
+            }
             if (next != null && next.isFocusable()) next.requestFocus();
             return true;
         }
         return direction != 0;
+    }
+
+    private void collectPauseControls(View view, List<View> controls) {
+        if (view instanceof Button && view.isShown() && view.isFocusable()) controls.add(view);
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectPauseControls(group.getChildAt(i), controls);
+            }
+        }
     }
 
     private boolean handleGamepadPause(KeyEvent event, int button) {
@@ -671,6 +699,8 @@ public class MainActivity extends SDLActivity {
         button.setText(label);
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
+        button.setFocusable(true);
+        button.setFocusableInTouchMode(true);
         button.setOnClickListener(v -> action.run());
         return button;
     }
@@ -1558,7 +1588,7 @@ public class MainActivity extends SDLActivity {
         long rect;
         MenuFocus(){
             super(MainActivity.this);
-            setClickable(false);setFocusable(false);
+            setClickable(false);setFocusable(false);setEnabled(false);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             line.setColor(0xff7af6ff);
             line.setStrokeWidth(Math.max(2f,getResources().getDisplayMetrics().density*1.8f));

@@ -292,7 +292,29 @@ pub fn present(env: &mut Environment) {
         clear_outline();
         return;
     };
-    let i = cmd.map(|c| nav::nearest(&list, i, c)).unwrap_or(i);
+    let next = cmd.map(|c| nav::nearest(&list, i, c)).unwrap_or(i);
+    // The phone UI owns the page arrows. For a controller, crossing the edge
+    // of a chapter-card row turns the page automatically, matching the PC
+    // behavior without exposing the two stock page-turn controls as focusable
+    // choices. The native arrow still performs the real page transition.
+    if let Some(action @ (Action::Left | Action::Right)) = cmd {
+        if next == i && list.iter().any(|b| b.id.starts_with("CHAPTER_")) {
+            let arrow = match action {
+                Action::Left => "BTN_ARROW_LEFT",
+                Action::Right => "BTN_ARROW_RIGHT",
+                _ => unreachable!(),
+            };
+            if let Some(button) = list.iter().find(|b| b.id == arrow) {
+                send(env, scene, button);
+                let n = &mut env.window_mut().android_menu;
+                n.prior.clear();
+                n.refresh = true;
+                clear_outline();
+                return;
+            }
+        }
+    }
+    let i = next;
     let b = &list[i];
     let n = &mut env.window_mut().android_menu;
     n.prior = b.id.clone();

@@ -68,6 +68,10 @@ final class ChapterOverlayView extends View {
         setClickable(false);
         setLongClickable(false);
         setFocusable(false);
+        // This layer is presentation-only. It must never become the Android
+        // touch target above the SDL surface, even while a chapter fade is
+        // being drawn. The guest UIKit hierarchy remains the owner of taps.
+        setEnabled(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         paint.setTypeface(font);
         paint.setTextAlign(Paint.Align.CENTER);
