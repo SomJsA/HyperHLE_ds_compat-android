@@ -298,7 +298,7 @@ pub fn present(env: &mut Environment) {
     // behavior without exposing the two stock page-turn controls as focusable
     // choices. The native arrow still performs the real page transition.
     if let Some(action @ (Action::Left | Action::Right)) = cmd {
-        if next == i && list.iter().any(|b| b.id.starts_with("CHAPTER_")) {
+        if next == i && list.iter().any(|b| b.id.starts_with("CARD_")) {
             let arrow = match action {
                 Action::Left => "BTN_ARROW_LEFT",
                 Action::Right => "BTN_ARROW_RIGHT",

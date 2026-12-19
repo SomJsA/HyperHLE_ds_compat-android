@@ -425,13 +425,15 @@ public class MainActivity extends SDLActivity {
     @Override
     public void onBackPressed() {
         if (pauseDialog != null && pauseDialog.isShowing()) {
-            // Let the current layer's cancellation policy run: pause resumes,
-            // confirmation returns to pause. Never create a second dialog.
+            // Let the current confirmation layer cancel. Never create a second
+            // dialog while the current layer owns the back action.
             pauseDialog.cancel();
             return;
         }
         pauseForMenu();
-        showPauseMenu();
+        // System Back is the host return path. Start owns the in-game pause
+        // page and is handled separately in handleGamepadPause().
+        confirmReturnToLauncher();
     }
 
     @Override
@@ -539,7 +541,7 @@ public class MainActivity extends SDLActivity {
 
     private boolean handleGamepadPause(KeyEvent event, int button) {
         if (button != pauseGamepadButton) return false;
-        if (!manualPause && (button==0 || button==1) && nativeFrontendVisible()) return false;
+        if (!manualPause && nativeFrontendVisible()) return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             pendingGamepadPauseDevice = event.getDeviceId();
             pendingGamepadPauseKey = event.getKeyCode();
@@ -547,7 +549,13 @@ public class MainActivity extends SDLActivity {
                 && pendingGamepadPauseDevice == event.getDeviceId()
                 && pendingGamepadPauseKey == event.getKeyCode()) {
             clearPendingGamepadPause();
-            if (!event.isCanceled()) onBackPressed();
+            if (!event.isCanceled()) {
+                if (pauseDialog != null && pauseDialog.isShowing()) pauseDialog.cancel();
+                else {
+                    pauseForMenu();
+                    showPauseMenu();
+                }
+            }
         }
         return true;
     }
