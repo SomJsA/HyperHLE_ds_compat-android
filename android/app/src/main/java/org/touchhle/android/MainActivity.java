@@ -437,13 +437,14 @@ public class MainActivity extends SDLActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int button = GamepadInput.button(event);
+        if (handlePauseDialogGamepad(event, button)) return true;
         if (handleGamepadPause(event, button) || DeadSpaceControllerManager.handleTriggerKey(event)) return true;
-        if (button >= 0 && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            // A remapped Select/Back pad button belongs to SDL, not Android navigation.
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                org.libsdl.app.SDLControllerManager.onNativePadDown(event.getDeviceId(), event.getKeyCode());
-            } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                org.libsdl.app.SDLControllerManager.onNativePadUp(event.getDeviceId(), event.getKeyCode());
+        if (button == 7) {
+            // Select/Back is the host-level back action. Consume it here so it
+            // cannot also reach SDL and produce a second pause/return action.
+            if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0) {
+                if (pauseDialog != null && pauseDialog.isShowing()) pauseDialog.cancel();
+                else onBackPressed();
             }
             return true;
         }
@@ -455,6 +456,49 @@ public class MainActivity extends SDLActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean handlePauseDialogGamepad(KeyEvent event, int button) {
+        boolean dpad = event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
+                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT;
+        if (pauseDialog == null || !pauseDialog.isShowing()
+                || (button < 0 && !(dpad && GamepadInput.isGamepad(event.getDevice())))) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return true;
+        if (event.getRepeatCount() > 0) return true;
+        if (button == 0) { // A confirms the focused pause/confirmation control.
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                View focus = pauseDialog.getWindow() == null ? null
+                        : pauseDialog.getWindow().getDecorView().findFocus();
+                if (focus != null && focus.isClickable()) focus.performClick();
+                else {
+                    Button positive = pauseDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                    if (positive != null) positive.performClick();
+                }
+            }
+            return true;
+        }
+        if (button == 1 || button == 7) { // B / Select cancels the current layer.
+            if (event.getAction() == KeyEvent.ACTION_UP) pauseDialog.cancel();
+            return true;
+        }
+        int direction = 0;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP: direction = View.FOCUS_UP; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: direction = View.FOCUS_DOWN; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: direction = View.FOCUS_LEFT; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: direction = View.FOCUS_RIGHT; break;
+            default: break;
+        }
+        if (direction != 0 && event.getAction() == KeyEvent.ACTION_DOWN) {
+            View focus = pauseDialog.getWindow() == null ? null
+                    : pauseDialog.getWindow().getDecorView().findFocus();
+            View next = focus == null ? null : focus.focusSearch(direction);
+            if (next != null && next.isFocusable()) next.requestFocus();
+            return true;
+        }
+        return direction != 0;
     }
 
     private boolean handleGamepadPause(KeyEvent event, int button) {
@@ -703,8 +747,17 @@ public class MainActivity extends SDLActivity {
                 pauseDialog = null;
             }
         });
+        dialog.setOnShowListener(d -> {
+            Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (positive != null) {
+                positive.setFocusable(true);
+                positive.setFocusableInTouchMode(true);
+                positive.requestFocus();
+            }
+        });
         dialog.setOnKeyListener((window, code, event) ->
-                handleGamepadPause(event, GamepadInput.button(event)));
+                handlePauseDialogGamepad(event, GamepadInput.button(event))
+                        || handleGamepadPause(event, GamepadInput.button(event)));
         dialog.setCanceledOnTouchOutside(false);
         dialog.show();
     }

@@ -137,7 +137,7 @@ fn name(env: &Environment, node: u32) -> Option<String> {
         .chunks_exact(4)
         .map(|v| char::from_u32(u32::from_le_bytes(v.try_into().ok()?)))
         .collect::<Option<_>>()?;
-    s.starts_with("BTN_").then_some(s)
+    nav::navigable_id(&s).then_some(s)
 }
 fn scan(env: &mut Environment, scene: Scene) -> Vec<Button> {
     let (owner, _, difficulty) = scene;

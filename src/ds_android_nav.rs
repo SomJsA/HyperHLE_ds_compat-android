@@ -28,6 +28,7 @@ impl Button {
         self.rect.iter().all(|v| v.is_finite())
             && w > 0.
             && h > 0.
+            && navigable_id(&self.id)
             && !matches!(
                 self.id.as_str(),
                 "BTN_OK"
@@ -46,6 +47,21 @@ impl Button {
         let [x, y, w, h] = self.rect;
         (x + w * 0.5, y + h * 0.5)
     }
+}
+
+/// The original chapter carousel uses `CHAPTER_01` style IDs for the cards,
+/// while the surrounding buttons use `BTN_*`. Keep the whitelist narrow so
+/// descriptive text such as `CHAPTER_01_DESC` never becomes a focus target.
+pub fn navigable_id(id: &str) -> bool {
+    if id.starts_with("BTN_") {
+        return true;
+    }
+    let Some(number) = id.strip_prefix("CHAPTER_") else {
+        return false;
+    };
+    number.len() == 2
+        && number.as_bytes().iter().all(u8::is_ascii_digit)
+        && number.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
 }
 
 // Side effects are applied by the guest thread only after validating both
@@ -223,5 +239,14 @@ mod tests {
         assert_eq!(selection(9, "BTN_TIMED"), Some((0x350, 1, Some(2))));
         assert_eq!(difficulty("BTN_NORMAL"), Some(0));
         assert_eq!(difficulty("BTN_EASY"), Some(2));
+    }
+
+    #[test]
+    fn chapter_cards_are_focusable_but_their_descriptions_are_not() {
+        assert!(navigable_id("CHAPTER_01"));
+        assert!(navigable_id("CHAPTER_12"));
+        assert!(!navigable_id("CHAPTER_01_DESC"));
+        assert!(!navigable_id("CHAPTER_13"));
+        assert!(!navigable_id("PROFILE1_NAME"));
     }
 }
