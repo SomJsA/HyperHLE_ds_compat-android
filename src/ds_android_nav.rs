@@ -31,8 +31,11 @@ impl Button {
             && navigable_id(&self.id)
             && !matches!(
                 self.id.as_str(),
-                "BTN_OK"
-                    | "BTN_BACK"
+                // Generic confirmation controls are real focus targets.  The
+                // old list excluded BTN_OK, which made a hand-held-only
+                // Continue/Confirm page impossible to activate.  Destructive
+                // confirmation buttons remain excluded below.
+                "BTN_BACK"
                     | "BTN_NO"
                     | "BTN_YES"
                     | "BTN_PURCHASE"
@@ -250,6 +253,8 @@ mod tests {
     fn chapter_cards_are_focusable_but_their_descriptions_are_not() {
         assert!(navigable_id("CHAPTER_01"));
         assert!(navigable_id("CHAPTER_12"));
+        assert!(b("BTN_OK", 0., 0.).selectable());
+        assert!(b("BTN_CONTINUE", 0., 0.).selectable());
         assert!(!b("BTN_ARROW_LEFT", 0., 0.).selectable());
         assert!(!b("BTN_ARROW_RIGHT", 0., 0.).selectable());
         assert!(!navigable_id("CHAPTER_01_DESC"));

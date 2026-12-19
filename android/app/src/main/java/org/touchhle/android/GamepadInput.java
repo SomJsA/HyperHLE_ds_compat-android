@@ -16,8 +16,22 @@ final class GamepadInput {
                     || device.supportsSource(InputDevice.SOURCE_JOYSTICK));
     }
 
+    /**
+     * Some Android Bluetooth stacks report the controller source on the
+     * individual KeyEvent but omit it from InputDevice.supportsSource().
+     * Treat the event source as authoritative for key routing so A/Start can
+     * activate a focused Continue or Resume control on those devices.
+     */
+    static boolean isGamepad(KeyEvent event) {
+        if (event == null) return false;
+        InputDevice device = event.getDevice();
+        if (device == null || device.isVirtual()) return false;
+        return isGamepad(device)
+                || (event.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0;
+    }
+
     static int button(KeyEvent event) {
-        if (!isGamepad(event.getDevice())) return -1;
+        if (!isGamepad(event)) return -1;
         switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_BUTTON_A: return 0;
             case KeyEvent.KEYCODE_BUTTON_B: return 1;

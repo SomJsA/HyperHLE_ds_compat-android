@@ -470,16 +470,23 @@ public class MainActivity extends SDLActivity {
                 || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
                 || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT;
         if (pauseDialog == null || !pauseDialog.isShowing()
-                || (button < 0 && !(dpad && GamepadInput.isGamepad(event.getDevice())))) return false;
+                || (button < 0 && !(dpad && GamepadInput.isGamepad(event)))) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return true;
         if (event.getRepeatCount() > 0) return true;
         if (button == 0) { // A confirms the focused pause/confirmation control.
             if (event.getAction() == KeyEvent.ACTION_UP) {
+                // Android dialogs can leave focus on the scrolling body after
+                // a touch or a background/foreground transition.  The
+                // positive action is the stable Continue/Confirm target.
+                Button positive = pauseDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (positive != null && positive.isShown() && positive.isEnabled()) {
+                    positive.performClick();
+                    return true;
+                }
                 View focus = pauseDialog.getWindow() == null ? null
                         : pauseDialog.getWindow().getDecorView().findFocus();
                 if (focus != null && focus.isClickable()) focus.performClick();
                 else {
-                    Button positive = pauseDialog.getButton(AlertDialog.BUTTON_POSITIVE);
                     if (positive != null) positive.performClick();
                 }
             }
