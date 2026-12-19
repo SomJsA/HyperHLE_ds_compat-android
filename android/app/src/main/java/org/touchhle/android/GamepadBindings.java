@@ -44,6 +44,9 @@ final class GamepadBindings {
     static int[] defaults() {
         int[] mapping = new int[ACTIONS.length];
         for (int i = 0; i < mapping.length; i++) mapping[i] = i;
+        // Android has no cursor mode. START is the pause/resume control.
+        mapping[6]=7; // deprecated cursor slot, kept only for file compatibility
+        mapping[7]=6;
         mapping[8]=9;
         mapping[9]=8;
         return mapping;
@@ -64,6 +67,32 @@ final class GamepadBindings {
             actionsSeen |= 1 << action;
             mapping[action] = button;
         }
+        // A partial legacy file may assign START to another action while
+        // omitting pause. Move the new default pause slot to BACK so the
+        // existing duplicate validation remains deterministic.
+        if ((actionsSeen & (1 << 7)) == 0) {
+            boolean duplicate = false;
+            for (int i = 0; i < mapping.length; i++) {
+                if (i != 7 && (actionsSeen & (1 << i)) != 0 && mapping[i] == mapping[7]) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            boolean backFree = true;
+            for (int i = 0; i < mapping.length; i++) {
+                if (i != 7 && mapping[i] == 7) {
+                    backFree = false;
+                    break;
+                }
+            }
+            if (duplicate && mapping[7] == 6 && backFree) mapping[7] = 7;
+        }
+        // Migrate only the exact old stock profile. Explicit custom bindings stay intact.
+        int[] legacy = {0,1,2,3,4,5,6,7,9,8};
+        boolean fullProfile = actionsSeen == (1 << mapping.length) - 1;
+        boolean legacyStock = fullProfile;
+        for (int i=0; i<mapping.length && legacyStock;i++) legacyStock &= mapping[i] == legacy[i];
+        if (legacyStock) mapping = defaults();
         int buttonsSeen = 0;
         for(int i=0;i<mapping.length;i++) {
             if(i>=8 && (actionsSeen & (1<<i))==0 && (buttonsSeen & (1<<mapping[i]))!=0) {

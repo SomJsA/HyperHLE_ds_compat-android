@@ -17,7 +17,10 @@ const ACTIONS: [&str; 10] = [
     "quick_turn",
 ];
 pub const BUTTONS: [&str; 10] = ["A", "B", "X", "Y", "LB", "RB", "START", "BACK", "LS", "RS"];
-const DEFAULTS: [usize; ACTIONS.len()] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 8];
+const DEFAULTS: [usize; ACTIONS.len()] = [0, 1, 2, 3, 4, 5, 7, 6, 9, 8];
+// R8.5.3 briefly assigned START to the obsolete cursor mode and BACK to pause.
+// Keep this only for migrating the exact stock profile. User custom bindings remain intact.
+const LEGACY_DEFAULTS: [usize; ACTIONS.len()] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 8];
 
 pub struct Bindings([usize; ACTIONS.len()]);
 
@@ -38,6 +41,27 @@ impl Bindings {
             buttons[action] = BUTTONS
                 .iter()
                 .position(|name| name.eq_ignore_ascii_case(button.trim()))?;
+        }
+        // A partial legacy file may assign START to another action while
+        // omitting pause. Move the new default pause slot to BACK so the
+        // existing duplicate validation remains deterministic.
+        if !actions_seen[7]
+            && actions_seen
+                .iter()
+                .enumerate()
+                .any(|(i, seen)| *seen && i != 7 && buttons[i] == buttons[7])
+            && buttons[7] == 6
+            && buttons
+                .iter()
+                .enumerate()
+                .all(|(i, button)| i == 7 || *button != 7)
+        {
+            buttons[7] = 7;
+        }
+        // Android has no cursor mode. Migrate the exact serialized stock profile
+        // so an existing installation gets START for pause without touching custom maps.
+        if actions_seen.iter().all(|seen| *seen) && buttons == LEGACY_DEFAULTS {
+            buttons = DEFAULTS;
         }
         let mut buttons_seen = [false; BUTTONS.len()];
         // Keep existing b12 bindings, even if L3/R3 were used.
@@ -106,11 +130,21 @@ mod tests {
     #[test]
     fn default_matches_launcher() {
         let defaults = Bindings::parse("").unwrap();
-        for action in 0..8 {
+        for action in 0..6 {
             assert_eq!(defaults.action_for(action), Some(action));
         }
+        assert_eq!(defaults.action_for(7), Some(6)); // BACK is the disabled cursor slot
+        assert_eq!(defaults.action_for(6), Some(7)); // START pauses/resumes
         assert_eq!(defaults.action_for(9), Some(8));
         assert_eq!(defaults.action_for(8), Some(9));
+    }
+
+    #[test]
+    fn legacy_stock_profile_migrates_to_start_pause() {
+        let legacy = "interact=A\nkinesis=B\nreload=X\nstasis=Y\nmelee=LB\nprimary=RB\ncursor=START\npause=BACK\nlocator=RS\nquick_turn=LS\n";
+        let map = Bindings::parse(legacy).unwrap();
+        assert_eq!(map.action_for(7), Some(6));
+        assert_eq!(map.action_for(6), Some(7));
     }
 }
 

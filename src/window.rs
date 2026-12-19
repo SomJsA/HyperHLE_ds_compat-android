@@ -99,7 +99,18 @@ fn map_android_pad_button(button: sdl2::controller::Button) -> Option<sdl2::cont
     let Some(physical) = ANDROID_PAD_BUTTONS.iter().position(|&item| item == button) else {
         return Some(button);
     };
-    android_pad_bindings().action_for(physical).map(|action| ANDROID_PAD_BUTTONS[action])
+    let action = android_pad_bindings().action_for(physical)?;
+    // Cursor mode is intentionally unsupported on Android. Its serialized
+    // slot remains only so older preference files can be parsed safely.
+    if action == 6 {
+        return None;
+    }
+    // The Java activity owns the physical pause key. Use START as the
+    // canonical marker if a custom pause key reaches the SDL event path.
+    if action == 7 {
+        return Some(sdl2::controller::Button::Start);
+    }
+    Some(ANDROID_PAD_BUTTONS[action])
 }
 
 #[allow(non_camel_case_types)]
@@ -1302,11 +1313,10 @@ impl Window {
     }
 
     fn ds_cursor_mode_active(&self) -> bool {
+        // Android uses native button and menu navigation. Never expose the
+        // desktop virtual cursor there, even if an old preference is present.
         if cfg!(target_os = "android") {
-            return !self.controllers.is_empty()
-                && self.ds_gamepad_cursor_mode
-                && !self.ds_capture_suspended
-                && !self.backgrounded;
+            return false;
         }
         !self.controllers.is_empty()
             && (self.ds_gamepad_cursor_mode
@@ -1871,7 +1881,7 @@ impl Window {
         {
             let elapsed = self.controller_look_sampled.elapsed().as_secs_f32().min(1.0 / 30.0);
             self.controller_look_sampled = Instant::now();
-            if !self.controllers.is_empty() && !self.ds_gamepad_cursor_mode
+            if !self.controllers.is_empty()
                 && self.android_menu.scene.is_none()
                 && !self.ds_capture_suspended && !self.backgrounded
             {
@@ -2517,7 +2527,7 @@ impl Window {
                         use sdl2::controller::Button as B;
                         use crate::ds_android_nav::Action;
                         let down = matches!(event, E::ControllerButtonDown { .. });
-                        if self.android_menu.scene.is_some() && !self.ds_gamepad_cursor_mode {
+                        if self.android_menu.scene.is_some() {
                             let action=match button {
                                 B::A=>Some(Action::Confirm), B::B=>Some(Action::Back),
                                 B::DPadUp=>Some(Action::Up),B::DPadDown=>Some(Action::Down),
@@ -2535,9 +2545,7 @@ impl Window {
                             B::DPadDown=>Some(2),B::DPadLeft=>Some(3),_=>None
                         };
                         if let Some(direction)=direction {
-                            if !self.ds_gamepad_cursor_mode {
-                                self.android_weapons.update(direction,down,crate::ds_android_pad::ms());
-                            }
+                            self.android_weapons.update(direction,down,crate::ds_android_pad::ms());
                             continue;
                         }
                     }
@@ -2545,27 +2553,30 @@ impl Window {
                     let Some(button) = map_android_pad_button(button) else { continue; };
                     controller_updated = true;
                     let semantic_down = matches!(event, E::ControllerButtonDown { .. });
+                    #[cfg(target_os = "android")]
+                    if button == sdl2::controller::Button::Start {
+                        if semantic_down {
+                            echo!("[DSpad] Android Start -> pause/resume; cursor mode disabled");
+                        }
+                        continue;
+                    }
+                    #[cfg(not(target_os = "android"))]
                     if button == sdl2::controller::Button::Start {
                         if semantic_down {
                             self.ds_gamepad_cursor_mode = !self.ds_gamepad_cursor_mode;
                             if self.ds_gamepad_cursor_mode {
-                                #[cfg(target_os = "android")]
-                                release_android_pad_touches(self, options);
                                 self.release_controller_combat();
                             }
                             self.ds_look_accum = (0.0, 0.0);
                             self.controller_look_pending = false;
                             echo!(
                                 "[DSpad] Start -> gamepad cursor {}",
-                                if self.ds_gamepad_cursor_mode {
-                                    "ON (right stick moves, A clicks, B exits)"
-                                } else {
-                                    "OFF (right stick returns to camera)"
-                                }
+                                if self.ds_gamepad_cursor_mode { "ON" } else { "OFF" }
                             );
                         }
                         continue;
                     }
+                    #[cfg(not(target_os = "android"))]
                     if self.ds_gamepad_cursor_mode {
                         if button == sdl2::controller::Button::B && semantic_down {
                             self.ds_gamepad_cursor_mode = false;
@@ -2990,7 +3001,7 @@ impl Window {
                     }
                     controller_updated = true;
                     #[cfg(target_os = "android")]
-                    if self.android_menu.scene.is_some() && !self.ds_gamepad_cursor_mode { continue; }
+                    if self.android_menu.scene.is_some() { continue; }
                     let norm = (value as f32 / 32768.0).clamp(-1.0, 1.0);
                     if axis == sdl2::controller::Axis::RightX
                         || axis == sdl2::controller::Axis::RightY
@@ -3020,9 +3031,6 @@ impl Window {
                         continue;
                     }
                     if axis == sdl2::controller::Axis::TriggerLeft {
-                        if self.ds_gamepad_cursor_mode {
-                            continue;
-                        }
                         if value > 16000 && !self.controller_lt_down {
                             self.set_pad_aim(true);
                             #[cfg(target_os = "android")]
@@ -3035,9 +3043,6 @@ impl Window {
                         continue;
                     }
                     if axis == sdl2::controller::Axis::TriggerRight {
-                        if self.ds_gamepad_cursor_mode {
-                            continue;
-                        }
                         if value > 16000 && !self.controller_rt_down {
                             self.set_pad_right_trigger(true);
                             #[cfg(target_os = "android")]
@@ -3845,14 +3850,13 @@ impl Window {
 
     #[cfg(target_os = "android")]
     pub(crate) fn android_menu_allowed(&self)->bool{
-        !self.controllers.is_empty() && !self.ds_gamepad_cursor_mode && !self.ds_capture_suspended && !self.backgrounded
+        !self.controllers.is_empty() && !self.ds_capture_suspended && !self.backgrounded
     }
 
     #[cfg(target_os = "android")]
     fn sample_android_pad(&mut self, options: &Options) {
         use sdl2::controller::Axis;
-        if self.controllers.is_empty() || self.ds_gamepad_cursor_mode
-            || self.ds_capture_suspended || self.backgrounded
+        if self.controllers.is_empty() || self.ds_capture_suspended || self.backgrounded
         {
             self.release_controller_combat();
             return;
@@ -4131,6 +4135,11 @@ impl Window {
     /// return the new position, pressed state, whether the press state changed
     /// and whether the cursor moved.
     fn update_virtual_cursor(&mut self, options: &Options) -> (f32, f32, bool, bool, bool) {
+        if cfg!(target_os = "android") {
+            self.virtual_cursor_last = None;
+            self.virtual_cursor_last_unsticky = None;
+            return (0.0, 0.0, false, false, false);
+        }
         // Get right analog stick input. The range is [-1, 1] on each axis.
         let (x, y, pressed) = if cfg!(target_os = "android") && !self.ds_cursor_mode_active() {
             (0.0, 0.0, false)
@@ -4248,7 +4257,6 @@ impl Window {
             let deadzone = options.deadzone;
             #[cfg(target_os = "android")]
             let deadzone = if left {ds_android_gamepad::settings().move_deadzone}
-                else if self.ds_gamepad_cursor_mode { options.deadzone }
                 else {ds_android_gamepad::settings().look_deadzone};
             x += convert_axis(controller.axis(x_axis), deadzone);
             y += convert_axis(controller.axis(y_axis), deadzone);

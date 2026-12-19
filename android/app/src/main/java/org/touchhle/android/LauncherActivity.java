@@ -1558,9 +1558,9 @@ private LinearLayout pageColumn(){
         final int[] values = GamepadBindings.options(prefs.getString(GamepadBindings.STICKS, null), mapping);
         final String[] labels = en
                 ? new String[]{"Interact / QTE", "Kinesis", "Reload", "Stasis", "Melee / Stomp",
-                        "", "Cursor mode", "Pause / Resume", "Locator", "Quick turn"}
+                        "", "", "Pause / Resume", "Locator", "Quick turn"}
                 : new String[]{"交互 / 挣脱", "念力", "装弹", "静滞", "近战 / 踩踏", "",
-                        "光标模式", "暂停 / 继续", "定位器", "快速转身"};
+                        "", "暂停 / 继续", "定位器", "快速转身"};
         final String[] keys = {"A","B","X","Y","LB","RB","Start","Select / Back","L3","R3"};
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1604,7 +1604,9 @@ private LinearLayout pageColumn(){
                     : "瞄准时，"+key+" 只切换模式。武器完成切换后，RT 按当前模式射击。")
                     : (en ? "While aiming, each fire button selects its own mode before firing."
                     : "瞄准时，每个射击键先切换到对应模式，再射击。"));
-            for(int i=0;i<bindings.length;i++) bindings[i].setText(labels[i]+"    ·    "+keys[mapping[i]]);
+            for(int i=0;i<bindings.length;i++) {
+                if(bindings[i]!=null) bindings[i].setText(labels[i]+"    ·    "+keys[mapping[i]]);
+            }
         };
         for(int i=0;i<2;i++) {
             final int slot=i;
@@ -1634,11 +1636,14 @@ private LinearLayout pageColumn(){
         rows.addView(text(en?"Increase the deadzone if the character or camera drifts." : "角色或镜头自己移动时，调高对应摇杆的死区。",13,COLOR_MUTED,false));
         addSection(rows,en?"Menu and weapon controls":"菜单与武器");
         rows.addView(text(en ?
-                "Menus • D-pad or left stick to move, A to confirm, B to go back.\nIn game • Left stick to move, right stick to look. In cursor mode use the right stick and Interact.\nD-pad • ↑ Plasma Cutter   → Ripper   ↓ Line Gun   ← Core Extractor\nHold any direction for 0.45 s for the Heavy Pulse Rifle. Requires unlocked weapons."
-                : "菜单中用十字键或左摇杆选择，A 确认，B 返回。\n局内左摇杆移动，右摇杆转视角。光标模式用右摇杆移动，交互键点击。\n十字键 ↑ 等离子切割器　→ 切割锯　↓ 线性枪　← 岩石取芯器\n任一方向长按 0.45 秒切换大脉冲。需已获得相应武器。",14,COLOR_TEXT,false));
+                "Menus • D-pad or left stick to move, A to confirm, B to go back. Start pauses/resumes; Android has no cursor mode.\nIn game • Left stick to move, right stick to look. LT aims, RT fires, and RB switches the firing mode when enabled.\nD-pad • ↑ Plasma Cutter   → Ripper   ↓ Line Gun   ← Core Extractor\nHold any direction for 0.45 s for the Heavy Pulse Rifle. Requires unlocked weapons."
+                : "菜单中用十字键或左摇杆选择，A 确认，B 返回，Start 暂停/继续。安卓不使用光标模式。\n局内左摇杆移动，右摇杆转视角。LT 瞄准，RT 射击，启用时 RB 切换射击模式。\n十字键 ↑ 等离子切割器　→ 切割锯　↓ 线性枪　← 岩石取芯器\n任一方向长按 0.45 秒切换大脉冲。需已获得相应武器。",14,COLOR_TEXT,false));
         addSection(rows,en?"In-game button mapping":"局内按键映射");
         rows.addView(text(en?"Occupied buttons swap automatically." : "选择已占用的按键会自动交换。",13,COLOR_MUTED,false));
         for(int i=0;i<bindings.length;i++){
+            // Cursor mode is deliberately absent on Android. Keep its serialized
+            // slot for migration, but never expose it as an editable action.
+            if(i==5 || i==6) continue;
             final int action=i;
             Button item=button("",false);
             bindings[i]=item;
