@@ -105,11 +105,16 @@ pub fn main() {
         // file. Windows rejects copying a file onto itself with
         // ERROR_ACCESS_DENIED, so leave an already identical destination in
         // place and only copy when the paths differ.
-        let package_lib_path = package_root
-            .join("target")
+        let target_root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| package_root.join("target"));
+        let package_lib_path = target_root
             .join(std::env::var("TARGET").unwrap())
             .join(std::env::var("PROFILE").unwrap())
             .join("libc++_shared.so");
+        if let Some(parent) = package_lib_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
         let same_file = std::fs::canonicalize(&lib_path).ok()
             == std::fs::canonicalize(&package_lib_path).ok();
         if !same_file && !package_lib_path.exists() {

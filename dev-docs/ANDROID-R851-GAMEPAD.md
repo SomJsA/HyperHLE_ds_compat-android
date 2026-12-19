@@ -96,3 +96,12 @@ With the default controls, press B to use kinesis on a visible target. While hol
 - Only synthetic camera gestures use cancellation on release, recenter and focus loss. Normal touchscreen, menu and fire taps keep their existing end events. Test short flicks, slow tracking and maximum gain while holding LT with RT untouched.
 - An input log entry containing `kinesis dispatched=true` records a call to the original action handler. Check the result in the game separately. `next_state` is an immediate sample and may precede animation or a state change.
 - If input appears frozen, check the touchscreen during the same interval. Export the TXT before the next Play and note the scene, controller model and whether sound or animation continued.
+
+### Log retention
+
+Starting with this build, launching the runtime rotates the previous
+`touchHLE_log.txt` to `touchHLE_log.1.txt`. Older runs move up through
+`touchHLE_log.19.txt`, so the current run plus the nineteen most recent runs
+remain in the same game data folder. `touchHLE_log.20.txt` is discarded when a
+new run is started. The launcher export still describes the current run only,
+so export a TXT before launching again when reporting an issue.
