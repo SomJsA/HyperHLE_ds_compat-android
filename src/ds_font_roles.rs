@@ -149,11 +149,12 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     #[cfg(target_os = "android")]
     if env.framework_state.opengles.ds_font_roles.pad_menu {
         if crate::ds_android_menu::difficulty_break(env, pc) { return true; }
-        if pc == MENU_DRAW { crate::ds_android_menu::observe(env, false); }
-        if pc == WORLD_DRAW {
-            env.window_mut().android_menu.observe(None);
-            crate::ds_android_menu::clear_outline();
+        if crate::ds_android_menu::special_break(env, pc) {
+            replay_scene_push(&mut env.cpu, &mut env.mem);
+            return true;
         }
+        if pc == MENU_DRAW { crate::ds_android_menu::observe(env, false); }
+        if pc == WORLD_DRAW { crate::ds_android_menu::observe_world(env); }
     }
     if handle_scene(env, pc) { return true; }
     if ![GET_ID, CG_GET_ID].contains(&pc) { return false; }

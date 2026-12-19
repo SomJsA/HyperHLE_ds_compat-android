@@ -85,6 +85,7 @@ public class MainActivity extends SDLActivity {
     private int pendingLandscapeSide = -1;
     private int stableLandscapeSide = -1;
     private AlertDialog pauseDialog;
+    private boolean gameProcessExitScheduled;
     private boolean manualPause;
     private int pendingGamepadPauseDevice = Integer.MIN_VALUE;
     private int pendingGamepadPauseKey = KeyEvent.KEYCODE_UNKNOWN;
@@ -405,6 +406,8 @@ public class MainActivity extends SDLActivity {
     }
 
     private void scheduleGameProcessExit() {
+        if (gameProcessExitScheduled) return;
+        gameProcessExitScheduled = true;
         // Death Space's termination delegate can re-enter the guest scheduler
         // and never return to std::process::exit(). SDL then waits forever in
         // onDestroy(). MainActivity runs in the dedicated :game process, so
@@ -490,6 +493,8 @@ public class MainActivity extends SDLActivity {
                 return false;
         }
         if (button < 0) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return false;
+        if (event.getRepeatCount() > 0) return true;
         // Bypass the View focus chain first.  SDL's normal helper checks
         // isDeviceSDLJoystick() before it forwards the event, and that check
         // can briefly be false during a Bluetooth reconnect or Activity
@@ -520,19 +525,10 @@ public class MainActivity extends SDLActivity {
         if (event.getRepeatCount() > 0) return true;
         if (button == 0) { // A confirms the focused pause/confirmation control.
             if (event.getAction() == KeyEvent.ACTION_UP) {
-                // Android dialogs can leave focus on the scrolling body after
-                // a touch or a background/foreground transition.  The
-                // positive action is the stable Continue/Confirm target.
-                Button positive = pauseDialog.getButton(AlertDialog.BUTTON_POSITIVE);
-                if (positive != null && positive.isShown() && positive.isEnabled()) {
-                    positive.performClick();
-                    return true;
-                }
-                View focus = pauseDialog.getWindow() == null ? null
+                View focused = pauseDialog.getWindow() == null ? null
                         : pauseDialog.getWindow().getDecorView().findFocus();
-                if (focus != null && focus.isClickable()) focus.performClick();
-                else {
-                    if (positive != null) positive.performClick();
+                if (focused instanceof Button && focused.isShown() && focused.isEnabled()) {
+                    focused.performClick();
                 }
             }
             return true;
@@ -584,7 +580,6 @@ public class MainActivity extends SDLActivity {
 
     private boolean handleGamepadPause(KeyEvent event, int button) {
         if (button != pauseGamepadButton) return false;
-        if (!manualPause && nativeFrontendVisible()) return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             pendingGamepadPauseDevice = event.getDeviceId();
             pendingGamepadPauseKey = event.getKeyCode();
@@ -594,10 +589,7 @@ public class MainActivity extends SDLActivity {
             clearPendingGamepadPause();
             if (!event.isCanceled()) {
                 if (pauseDialog != null && pauseDialog.isShowing()) pauseDialog.cancel();
-                else {
-                    pauseForMenu();
-                    showPauseMenu();
-                }
+                else nativeRequestGamepadPause();
             }
         }
         return true;
@@ -817,8 +809,9 @@ public class MainActivity extends SDLActivity {
                 .setTitle(LauncherLanguage.text("返回启动器？","Return to launcher?"))
                 .setMessage(LauncherLanguage.text("未写入存档的进度可能丢失。确认结束当前游戏并返回启动器？","Unsaved progress may be lost. End this game and return to the launcher?"))
                 .setPositiveButton(LauncherLanguage.text("返回启动器","Return to launcher"), (d, which) -> returnToLauncher())
-                .setNegativeButton(LauncherLanguage.text("取消","Cancel"), (d, which) -> showPauseMenu())
-                .setOnCancelListener(d -> showPauseMenu())
+                .setNeutralButton(LauncherLanguage.text("暂停选项","Pause options"), (d, which) -> showPauseMenu())
+                .setNegativeButton(LauncherLanguage.text("取消","Cancel"), (d, which) -> resumeFromMenu())
+                .setOnCancelListener(d -> resumeFromMenu())
                 .create();
         showTrackedPauseDialog(dialog);
     }
@@ -866,6 +859,12 @@ public class MainActivity extends SDLActivity {
 
     private void returnToLauncher() {
         resumeFromMenu();
+        // Begin the existing SDL shutdown before the launcher is visible.
+        // onDestroy can run later when the next Activity is already open.
+        if (!SDLActivity.mBrokenLibraries && SDLActivity.mSDLThread != null) {
+            SDLActivity.nativeSendQuit();
+        }
+        scheduleGameProcessExit();
         startActivity(new Intent(this, LauncherActivity.class));
         finish();
     }
@@ -1638,6 +1637,7 @@ public class MainActivity extends SDLActivity {
     private static native long nativeGetFrameCounter();
     private static native long nativeGetFrameStats();
     private static native boolean nativeFrontendVisible();
+    private static native void nativeRequestGamepadPause();
     private static native long nativeMenuFocus();
     private MenuFocus menuFocus;
     // Normalized guest button bounds only. Never run the guest on the UI thread.

@@ -20,6 +20,7 @@ pub struct Button {
     pub widget: u32,
     pub vtable: u32,
     pub rect: [f32; 4],
+    pub cancel_focus: bool,
 }
 
 impl Button {
@@ -29,6 +30,7 @@ impl Button {
             && w > 0.
             && h > 0.
             && navigable_id(&self.id)
+            && (self.cancel_focus || !matches!(self.id.as_str(), "BTN_NO" | "BTN_CANCEL"))
             && !matches!(
                 self.id.as_str(),
                 // Generic confirmation controls are real focus targets.  The
@@ -36,14 +38,10 @@ impl Button {
                 // Continue/Confirm page impossible to activate.  Destructive
                 // confirmation buttons remain excluded below.
                 "BTN_BACK"
-                    | "BTN_NO"
-                    | "BTN_YES"
                     | "BTN_PURCHASE"
                     | "BTN_UPGRADE"
-                    | "BTN_CANCEL"
                     | "BTN_DELETE"
                     | "BTN_HOME"
-                    | "BTN_PLAY_PAUSE"
                     | "BTN_ARROW_LEFT"
                     | "BTN_ARROW_RIGHT"
             )
@@ -54,22 +52,75 @@ impl Button {
     }
 }
 
-/// The original chapter carousel uses `CHAPTER_01`/`CHAPTER_02` style IDs for
-/// the visible cards, while the surrounding buttons use `BTN_*`. Keep the
-/// whitelist narrow so descriptive text never becomes a focus target.
 pub fn navigable_id(id: &str) -> bool {
-    if id.starts_with("BTN_") {
-        // Keep every native button in the scan list. Button::selectable
-        // decides which controls receive focus, while the chapter pager can
-        // still invoke the native arrows at a row edge.
-        return true;
+    id.starts_with("BTN_")
+}
+
+pub const CHAPTER_PAGE: u32 = 12;
+pub const LOADING_PAGE: u32 = u32::MAX;
+pub const HUD_PAUSE_PAGE: u32 = u32::MAX - 1;
+pub const HUD_POPUP_PAGE: u32 = u32::MAX - 2;
+pub const HUD_LAYOUT_PAGE: u32 = u32::MAX - 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChapterPage {
+    pub index: usize,
+    pub columns: usize,
+    pub count: usize,
+}
+
+impl ChapterPage {
+    pub fn from_native(index: u32, stride: u32, pages: u32, count: u32) -> Option<Self> {
+        let columns = stride / 154;
+        if !(1..=64).contains(&count)
+            || !(1..=17).contains(&columns)
+            || stride != columns * 154
+            || pages != count.div_ceil(columns)
+            || index >= pages
+        {
+            return None;
+        }
+        Some(Self {
+            index: index as usize,
+            columns: columns as usize,
+            count: count as usize,
+        })
     }
-    let Some(number) = id.strip_prefix("CHAPTER_") else {
-        return false;
-    };
-    number.len() == 2
-        && number.as_bytes().iter().all(u8::is_ascii_digit)
-        && number.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
+
+    pub fn contains(self, card: usize) -> bool {
+        card < self.count && card / self.columns == self.index
+    }
+
+    pub fn first(self) -> usize {
+        self.index * self.columns
+    }
+
+    pub fn adjacent(self, focus: usize, direction: Action) -> Option<usize> {
+        if !self.contains(focus) {
+            return None;
+        }
+        match direction {
+            Action::Left => focus.checked_sub(1),
+            Action::Right => (focus + 1 < self.count).then_some(focus + 1),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ChapterTurn {
+    pub window: u32,
+    pub target: usize,
+    pub started: u64,
+}
+impl ChapterTurn {
+    pub fn settled(self, window: u32, page: ChapterPage, frame: u64) -> Option<usize> {
+        (window == self.window && page.contains(self.target) && frame.saturating_sub(self.started) >= 6)
+            .then_some(self.target)
+    }
+    pub fn expired(self, window: u32, frame: u64) -> bool {
+        window != self.window || frame.saturating_sub(self.started) >= 24
+    }
 }
 
 // Side effects are applied by the guest thread only after validating both
@@ -136,6 +187,10 @@ pub struct Navigation {
     pub scene: Option<(u32, u32, bool)>,
     pub seen: bool,
     pub prior: String,
+    pub chapter_focus: Option<(u32, usize)>,
+    pub chapter_turn: Option<ChapterTurn>,
+    pub world_hud: Option<(u32, u32)>,
+    pub loading_pressed: Option<u32>,
     pub visible: bool,
     pub commands: std::collections::VecDeque<Action>,
     pub refresh: bool,
@@ -150,6 +205,9 @@ impl Navigation {
         }
         self.wait_neutral = self.scene.is_some() && self.latch;
         self.scene = scene;
+        self.chapter_focus = None;
+        self.chapter_turn = None;
+        self.loading_pressed = None;
         self.prior.clear();
         self.commands.clear();
         self.refresh = scene.is_some() && self.visible;
@@ -162,6 +220,8 @@ impl Navigation {
         self.refresh = false;
         self.commands.clear();
         self.prior.clear();
+        self.chapter_focus = None;
+        self.chapter_turn = None;
         self.latch = false;
     }
     pub fn push(&mut self, cmd: Action) {
@@ -176,7 +236,7 @@ impl Navigation {
             self.latch = false;
             self.wait_neutral = false;
         }
-        if !self.latch && distance > 0.64 && self.scene.is_some() {
+        if !self.latch && !self.wait_neutral && distance > 0.64 && self.scene.is_some() {
             self.latch = true;
             self.push(if x.abs() > y.abs() {
                 if x < 0. {
@@ -250,15 +310,43 @@ mod tests {
     }
 
     #[test]
-    fn chapter_cards_are_focusable_but_their_descriptions_are_not() {
-        assert!(navigable_id("CHAPTER_01"));
-        assert!(navigable_id("CHAPTER_12"));
-        assert!(b("BTN_OK", 0., 0.).selectable());
-        assert!(b("BTN_CONTINUE", 0., 0.).selectable());
-        assert!(!b("BTN_ARROW_LEFT", 0., 0.).selectable());
-        assert!(!b("BTN_ARROW_RIGHT", 0., 0.).selectable());
-        assert!(!navigable_id("CHAPTER_01_DESC"));
-        assert!(!navigable_id("CHAPTER_13"));
-        assert!(!navigable_id("PROFILE1_NAME"));
+    fn chapter_page_edges_follow_card_order_in_both_directions() {
+        for columns in [1, 2, 3, 4, 5] {
+            for card in 0..17 {
+                let page = ChapterPage::from_native(card / columns, columns * 154, 17u32.div_ceil(columns), 17).unwrap();
+                assert_eq!(page.adjacent(card as usize, Action::Left), (card as usize).checked_sub(1));
+                assert_eq!(page.adjacent(card as usize, Action::Right), (card < 16).then_some(card as usize + 1));
+                assert_eq!(page.adjacent(card as usize, Action::Down), None);
+                assert!(!page.contains(17));
+            }
+        }
+        assert!(ChapterPage::from_native(0, 459, 6, 17).is_none());
+        assert!(ChapterPage::from_native(0, 462, 5, 17).is_none());
     }
+
+    #[test]
+    fn page_turn_waits_for_destination_and_live_window() {
+        let before = ChapterPage::from_native(0, 462, 6, 17).unwrap();
+        let after = ChapterPage { index: 1, ..before };
+        let pending = ChapterTurn { window: 123, target: 3, started: 200 };
+        assert_eq!(pending.settled(123, before, 206), None);
+        assert_eq!(pending.settled(123, after, 205), None);
+        assert_eq!(pending.settled(123, after, 206), Some(3));
+        assert_eq!(pending.settled(124, after, 207), None);
+        assert!(pending.expired(123, 224));
+    }
+
+    #[test]
+    fn arrows_never_receive_focus_and_pause_resume_can() {
+        let bs = [
+            b("BTN_ARROW_LEFT", 0., 0.),
+            b("BTN_ARROW_RIGHT", 100., 0.),
+            b("BTN_PLAY_PAUSE", 50., 0.),
+        ];
+        assert_eq!(initial(&bs[..2], ""), None);
+        assert_eq!(initial(&bs, "BTN_ARROW_LEFT"), Some(2));
+        assert_eq!(nearest(&bs, 2, Action::Right), 2);
+        assert!(b("BTN_CONTINUE", 0., 0.).selectable());
+    }
+
 }

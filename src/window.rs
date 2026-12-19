@@ -2527,6 +2527,9 @@ impl Window {
                         use sdl2::controller::Button as B;
                         use crate::ds_android_nav::Action;
                         let down = matches!(event, E::ControllerButtonDown { .. });
+                        if button == B::Back {
+                            continue; // Android Activity owns the return action.
+                        }
                         if self.android_menu.scene.is_some() {
                             let action=match button {
                                 B::A=>Some(Action::Confirm), B::B=>Some(Action::Back),
@@ -2556,7 +2559,7 @@ impl Window {
                     #[cfg(target_os = "android")]
                     if button == sdl2::controller::Button::Start {
                         if semantic_down {
-                            echo!("[DSpad] Android Start -> pause/resume; cursor mode disabled");
+                            crate::ds_android_menu::request_pause();
                         }
                         continue;
                     }

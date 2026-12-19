@@ -26,8 +26,10 @@ final class GamepadInput {
         if (event == null) return false;
         InputDevice device = event.getDevice();
         if (device == null || device.isVirtual()) return false;
+        int source = event.getSource();
         return isGamepad(device)
-                || (event.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0;
+                || (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
     }
 
     static int button(KeyEvent event) {

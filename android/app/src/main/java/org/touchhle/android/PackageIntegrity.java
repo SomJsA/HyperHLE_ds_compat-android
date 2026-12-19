@@ -67,9 +67,10 @@ final class PackageIntegrity {
         dialog.setMessage(t("首次启动会检查安装包并准备内置资源，可能需要一些时间。","The first launch verifies the package and prepares bundled resources. This may take a little time."));
         dialog.setIndeterminate(true);dialog.setCancelable(true);dialog.setCanceledOnTouchOutside(false);
         Thread worker=new Thread(()->{
-            String stage="package",sha=cache.getString("sha256","");
+            String stage="previous-session",sha=cache.getString("sha256","");
             try {
                 waitForGameStopped(context);
+                stage="package";
                 String identity=stamp(context,apk);
                 if(force||!identity.equals(cache.getString("verified",""))) {
                     PackageIntegrityCore.Result result=PackageIntegrityCore.verify(apk);sha=result.apkSha256;
@@ -94,6 +95,22 @@ final class PackageIntegrity {
                             .setNeutralButton(t("复制详情","Copy details"),(d,w)->copy(context,report)).show();
                 });
             } catch(Exception error) {
+                if ("previous-session".equals(stage)) {
+                    if (!cancelled.get()) {
+                        Log.w("touchHLE", "[DSintegrity] waiting for the prior game or save operation", error);
+                        activity.runOnUiThread(() -> {
+                            if (activity.isFinishing() || activity.isDestroyed() || cancelled.get()) return;
+                            dialog.dismiss();
+                            new AlertDialog.Builder(activity)
+                                    .setTitle(t("正在结束上一局", "Previous session still closing"))
+                                    .setMessage(t("上一局或存档操作仍未结束。请稍等片刻，再点开始游戏。",
+                                            "The previous game or save operation is still active. Wait a moment, then select Play again."))
+                                    .setPositiveButton(t("确定", "OK"), null)
+                                    .show();
+                        });
+                    }
+                    return;
+                }
                 if("package".equals(stage))cache.edit().remove("verified").apply();
                 String member=error instanceof PackageIntegrityCore.Failure?((PackageIntegrityCore.Failure)error).member:stage;
                 if(error instanceof PackageIntegrityCore.Failure)sha=((PackageIntegrityCore.Failure)error).apkSha256;
