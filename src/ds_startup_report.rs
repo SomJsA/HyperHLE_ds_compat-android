@@ -37,7 +37,7 @@ fn update(change: impl FnOnce(&mut Value)) {
     let Some(path) = path() else { return; };
     let state = REPORT.get_or_init(|| Mutex::new(json!({"schema":1,"pid":std::process::id(),
         "text_patch":null,"renderer":null,"width":null,"height":null,"af_requested":null,"af_actual":null,
-        "af_verified":false,"msaa_requested":null,"msaa_actual":null,
+        "af_verified":false,"msaa_requested":null,"msaa_actual":null,"display":null,
         "benchmark":{"phase":if benchmark_active(){"waiting_play"}else{"not_requested"}}})));
     let Ok(mut data) = state.lock() else { return; };
     change(&mut data);
@@ -58,6 +58,35 @@ pub fn anisotropy(requested: f32, actual: f32, verified: bool) {
 }
 pub fn msaa(requested: u32, actual: u32) {
     update(|r| {r["msaa_requested"]=json!(requested);r["msaa_actual"]=json!(actual);});
+}
+
+/// R7 automatic full-frame geometry actually used for presentation.
+///
+/// `drawable`/`safe`/`insets` are physical pixels; `guest` is the guest frame in
+/// logical points; `viewport` is the destination rectangle. Rewritten whenever
+/// the drawable shape changes (rotation, surface rebuild, split view), so the
+/// file always describes the most recent real presentation rather than the
+/// requested one.
+pub fn display_frame(
+    drawable: (u32, u32),
+    guest: (u32, u32),
+    viewport: (u32, u32, u32, u32),
+    rotation: &str,
+    fullframe: bool,
+    insets: (u32, u32, u32, u32),
+) {
+    update(|r| r["display"]=json!({
+        "drawable_w":drawable.0,"drawable_h":drawable.1,
+        "guest_w":guest.0,"guest_h":guest.1,
+        "viewport_x":viewport.0,"viewport_y":viewport.1,
+        "viewport_w":viewport.2,"viewport_h":viewport.3,
+        "rotation":rotation,"fullframe":fullframe,
+        "insets_l":insets.0,"insets_t":insets.1,"insets_r":insets.2,"insets_b":insets.3,
+        "safe_w":drawable.0.saturating_sub(insets.0).saturating_sub(insets.2).max(1),
+        "safe_h":drawable.1.saturating_sub(insets.1).saturating_sub(insets.3).max(1),
+        "present_path":"eagl_present_frame",
+        "note":"background covers the whole drawable; host-drawn controls use the live safe area",
+    }));
 }
 pub fn player_state(frame: u64, state: u32) {
     if !benchmark_active() { return; }

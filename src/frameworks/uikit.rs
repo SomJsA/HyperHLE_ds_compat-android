@@ -973,6 +973,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 pub struct State {
     ui_accelerometer: ui_accelerometer::State,
     ui_application: ui_application::State,
+    stall: crate::environment::ds_stall::Monitor,
     ui_color: ui_color::State,
     ui_device: ui_device::State,
     ui_font: ui_font::State,
@@ -984,6 +985,19 @@ pub struct State {
     ui_touch: ui_touch::State,
     pub ui_view: ui_view::State,
     ui_responder: ui_responder::State,
+}
+
+/// Poll after processing lifecycle events, once per main run-loop iteration.
+pub(crate) fn observe_game_progress(env: &mut Environment) {
+    if env.window.is_none() || env.is_app_picker {
+        return;
+    }
+    let frame = crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+    let ui = &mut env.framework_state.uikit;
+    let active = ui.ui_application.application_state == ui_application::UIApplicationStateActive;
+    if let Some((stage, age)) = ui.stall.poll(frame, active, env.bundle.bundle_identifier()) {
+        env.report_game_stall(stage, age, frame);
+    }
 }
 
 /// For use by `NSRunLoop`: handles any events that have queued up.
@@ -1012,7 +1026,8 @@ pub fn handle_events(env: &mut Environment) -> Option<Instant> {
                 echo!("User requested quit, exiting.");
                 ui_application::exit(env);
             }
-            Event::TouchesDown(..) | Event::TouchesMove(..) | Event::TouchesUp(..) => {
+            Event::TouchesDown(..) | Event::TouchesMove(..) | Event::TouchesUp(..)
+            | Event::TouchesCancelled(..) => {
                 ui_touch::handle_event(env, event)
             }
             Event::AppWillResignActive => {

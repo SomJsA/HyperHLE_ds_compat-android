@@ -15,6 +15,8 @@
 use crate::gles::present::present_frame;
 #[path = "ds_key_bindings.rs"]
 mod ds_key_bindings;
+#[path = "ds_tilt_pulse.rs"]
+mod ds_tilt_pulse;
 #[path = "ds_frame_journal.rs"]
 mod ds_frame_journal;
 
@@ -68,6 +70,48 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use std::num::NonZeroU32;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "android")]
+#[path = "ds_android_gamepad.rs"]
+pub(crate) mod ds_android_gamepad;
+
+#[cfg(target_os = "android")]
+const ANDROID_PAD_BUTTONS: [sdl2::controller::Button; ds_android_gamepad::BUTTONS.len()] = {
+    use sdl2::controller::Button::*;
+    [A, B, X, Y, LeftShoulder, RightShoulder, Start, Back, LeftStick, RightStick]
+};
+
+#[cfg(target_os = "android")]
+fn android_pad_bindings() -> &'static ds_android_gamepad::Bindings {
+    static BINDINGS: std::sync::OnceLock<ds_android_gamepad::Bindings> = std::sync::OnceLock::new();
+    BINDINGS.get_or_init(|| {
+        ds_android_gamepad::Bindings::parse(
+            &std::env::var("TOUCHHLE_DS_ANDROID_GAMEPAD").unwrap_or_default(),
+        ).unwrap_or_else(|| {
+            log!("[DSpad] Invalid Android bindings; using defaults");
+            ds_android_gamepad::Bindings::parse("").unwrap()
+        })
+    })
+}
+
+#[cfg(target_os = "android")]
+fn map_android_pad_button(button: sdl2::controller::Button) -> Option<sdl2::controller::Button> {
+    let Some(physical) = ANDROID_PAD_BUTTONS.iter().position(|&item| item == button) else {
+        return Some(button);
+    };
+    let action = android_pad_bindings().action_for(physical)?;
+    // Cursor mode is intentionally unsupported on Android. Its serialized
+    // slot remains only so older preference files can be parsed safely.
+    if action == 6 {
+        return None;
+    }
+    // The Java activity owns the physical pause key. Use START as the
+    // canonical marker if a custom pause key reaches the SDL event path.
+    if action == 7 {
+        return Some(sdl2::controller::Button::Start);
+    }
+    Some(ANDROID_PAD_BUTTONS[action])
+}
 
 #[allow(non_camel_case_types)]
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -483,6 +527,7 @@ pub enum FingerId {
 }
 pub type Coords = (f32, f32);
 
+#[derive(Default)]
 struct DpadState {
     left: bool,
     right: bool,
@@ -517,6 +562,8 @@ pub enum Event {
     TouchesDown(HashMap<FingerId, Coords>),
     TouchesMove(HashMap<FingerId, Coords>),
     TouchesUp(HashMap<FingerId, Coords>),
+    /// End synthetic look without triggering a tap on release or recenter.
+    TouchesCancelled(HashMap<FingerId, Coords>),
     /// User pressed F12, requesting that execution be paused and the debugger
     /// take over.
     EnterDebugger,
@@ -553,8 +600,41 @@ pub struct GLContext {
     raw: usize,
     #[cfg(target_os = "android")]
     actor: Option<std::sync::Arc<crate::gles::ds_render_actor::Actor>>,
+    #[cfg(target_os = "android")]
+    procedures: std::cell::RefCell<std::collections::HashMap<&'static str, *const std::ffi::c_void>>,
 }
 impl GLContext {
+    /// Always repopulate the global bindings on a context change. Only reuse
+    /// SDL lookups on the same live Android context, never across recreation.
+    pub(crate) fn load_procedures(
+        &self,
+        mut resolve: impl FnMut(&'static str) -> *const std::ffi::c_void,
+        install: impl FnOnce(&mut dyn FnMut(&'static str) -> *const std::ffi::c_void),
+    ) {
+        #[cfg(target_os = "android")]
+        let _scope = crate::ds_execution_profile::exact_host_scope("<GL-bindings>");
+        #[cfg(target_os = "android")]
+        {
+            static ENABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let enabled = *ENABLE.get_or_init(|| match std::env::var_os("TOUCHHLE_DS_PROC_CACHE") {
+                None => true,
+                Some(value) => value == "1",
+            });
+            // Worker-owned contexts resolve on their own thread. If we cannot
+            // prove ownership here, use the original loader without caching.
+            if enabled && self.actor.is_none() && self.is_current() {
+                if let Ok(mut table) = self.procedures.try_borrow_mut() {
+                    if !table.is_empty() {
+                        log_once!("[DSgl] reusing GLES addresses on the current Android context");
+                    }
+                    install(&mut |name| *table.entry(name).or_insert_with(|| resolve(name)));
+                    return;
+                }
+            }
+        }
+        install(&mut resolve);
+    }
+
     pub fn is_current(&self) -> bool {
         #[cfg(target_os = "android")]
         if let Some(actor)=&self.actor { return actor.is_selected(self.raw); }
@@ -719,6 +799,9 @@ pub fn ds_present_stats_packed() -> u64 {
 /// (door / console / kinesis prompt) is located and a tap is queued at it.
 pub static DS_EKEY_INTERACT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "android")]
+pub(crate) static DS_PAD_INTERACT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Data-coordinate replacement for the E key's colour-blob ring scan.
 /// `TOUCHHLE_DS_PROMPT_UV="tex,u0,u1,v0,v1"` makes the draw tracer record where
 /// that prompt sprite was drawn (see `ds_set_prompt_xy`); the E key then taps
@@ -784,11 +867,15 @@ pub static DS_XKEY_ROTATE: std::sync::atomic::AtomicBool =
 pub static DS_RKEY_RELOAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Gamepad RB: run the engine's stomp action directly.
+// Legacy non-Android input requests. Android uses the per-window input state.
+#[cfg(not(target_os = "android"))]
 pub static DS_AIM_REQUEST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(not(target_os = "android"))]
 pub static DS_FIRE_MODE_REQUEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(not(target_os = "android"))]
 pub static DS_FIRE_RELEASE_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(target_os = "android"))]
 pub static DS_CONTEXT_COMBAT_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -806,10 +893,6 @@ pub static DS_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// Inbox probes are read-only memory observations; manual N keeps its capture.
 pub static DS_PROBE_MEMORY_ONLY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-// Shared guest bridge references these PC requests. They remain unarmed in
-// this isolated Android diagnostic build; no PC input implementation is copied.
-pub static DS_RT_MELEE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub static DS_RB_STOMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set by the M key (or F7); consumed by the frame dumper, which then writes a
 /// full-resolution copy of that frame named `mark_<n>_f<frame>.ppm` and logs it.
@@ -1024,6 +1107,13 @@ fn ds_look_anchor() -> (f32, f32) {
         .unwrap_or((240.0, 160.0))
 }
 
+// A very short right-stick pulse must not become a synthetic tap.  Android
+// delivers small axis samples while a Bluetooth stick settles at centre.  The
+// guest touch UI treats a down/up pair at the same point as a tap, which can
+// raise the weapon or fire while the player is only trying to look.
+const DS_CONTROLLER_LOOK_START_THRESHOLD: f32 = 3.0;
+const DS_LOOK_MOVE_THRESHOLD: f32 = 0.05;
+
 /// `TOUCHHLE_DS_FPS_CAP=<fps>`: upper bound on the presented frame rate
 /// (e.g. `120` on a 165 Hz display, `60` to keep the original feel, or unset for
 /// "as fast as the machine can", which is what `TOUCHHLE_DS_VSYNC=0` is for).
@@ -1102,10 +1192,24 @@ pub struct Window {
     controllers: Vec<sdl2::controller::GameController>,
     dpad_state: DpadState,
     stick_active: bool,
+    #[cfg(target_os = "android")]
+    pub(crate) android_pad: crate::ds_android_pad::Input,
+    #[cfg(target_os = "android")]
+    pub(crate) android_input_reset_id: u64,
+    #[cfg(target_os = "android")]
+    pub(crate) android_menu: crate::ds_android_nav::Navigation,
+    #[cfg(target_os = "android")]
+    android_weapons: crate::ds_android_pad::Weapons,
+    #[cfg(target_os = "android")]
+    android_zero_g_buttons: crate::ds_android_pad::ZeroGButtons,
+    #[cfg(target_os = "android")]
+    android_iap_trigger_guard: [bool; 2],
     controller_lt_down: bool,
     controller_rt_down: bool,
     controller_rb_down: bool,
     controller_look_pending: bool,
+    #[cfg(target_os = "android")]
+    controller_look_sampled: Instant,
     /// Keyboard-driven virtual stick (WASD / arrow keys). Games that only
     /// understand a virtual analogue stick (Dead Space) are otherwise
     /// unplayable without a gamepad.
@@ -1127,6 +1231,7 @@ pub struct Window {
     /// and the camera still advanced through the door, mean|diff| 57 over 10 s).
     mouse_touch_down: Option<(f32, f32)>,
     virtual_accelerometer_last: Option<(f32, f32, bool)>,
+    ds_tilt_pulse: ds_tilt_pulse::TiltPulse,
     /// PC-style mouse aiming: true while the right button is held and
     /// TOUCHHLE_DS_AIM_XY is configured.
     ds_aim_active: bool,
@@ -1205,6 +1310,89 @@ pub struct Window {
     pub(super) on_main_stack: bool,
 }
 
+fn transform_input_coords(
+    window: &Window,
+    (in_x, in_y): (f32, f32),
+    independent_of_viewport: bool,
+) -> (f32, f32) {
+    let (vx, vy, vw, vh) = if independent_of_viewport {
+        let (width, height) = size_for_orientation(
+            window.device_family,
+            window.device_orientation,
+            NonZeroU32::new(1).unwrap(),
+        );
+        (0, 0, width, height)
+    } else {
+        window.viewport()
+    };
+    // Clamp into the viewport. On hosts (Android, large desktops) the
+    // SDL drawable is bigger than the iPhone's virtual screen and is
+    // letterboxed inside the viewport. Touches landing in the
+    // letterbox bars used to produce out-of-window iOS coordinates
+    // (e.g. y == -91 or y == 570 for a 320x460 portrait window),
+    // which made -[UIWindow hitTest:withEvent:] return nil for every
+    // such touch. The "SUPER HACK" fallback in ui_touch then forced
+    // the touch directly into the window object, bypassing all
+    // subviews — so taps near the very top/bottom of a landscape
+    // screen never reached overlay UI like CreateNewWorld dialogs
+    // or the in-game chat field. Clamping to the viewport keeps the
+    // touch on the nearest visible edge instead.
+    let in_x = in_x.clamp(vx as f32, (vx + vw) as f32);
+    let in_y = in_y.clamp(vy as f32, (vy + vh) as f32);
+    // normalize to unit square centred on origin
+    let x = (in_x - vx as f32) / vw as f32 - 0.5;
+    let y = (in_y - vy as f32) / vh as f32 - 0.5;
+    // rotate
+    //
+    // If the final EAGL presentation is not being rotated, the touch
+    // path should not rotate either. Keep hit-testing in the normal
+    // 320x480 UIKit space so EAGLView still receives the event; a
+    // separate UITouch locationInView compatibility path can remap
+    // the coordinates returned to the game.
+    let [x, y] = if std::env::var_os("TOUCHHLE_DISABLE_PRESENT_ROTATION").is_some()
+        || std::env::var_os("TOUCHHLE_DISABLE_TOUCH_ROTATION").is_some()
+    {
+        log_once!(
+            "TOUCHHLE_DISABLE_TOUCH_ROTATION: not rotating touch hit-test coordinates [this log will only be shown once]"
+        );
+        [x, y]
+    } else {
+        let matrix = window.rotation_matrix().inverse().unwrap();
+        matrix.transform([x, y])
+    };
+
+    // back to pixels
+    let (out_w, out_h) = window.size_unrotated_unscaled();
+    let mut out_x = (x + 0.5) * out_w as f32;
+    let mut out_y = (y + 0.5) * out_h as f32;
+
+    // Optional hit-test tuning only. Do not use these unless you are
+    // deliberately testing the UIKit hit-test position.
+    if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_X_OFFSET") {
+        if let Ok(offset) = offset.parse::<f32>() {
+            out_x += offset;
+        }
+    }
+    if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_Y_OFFSET") {
+        if let Ok(offset) = offset.parse::<f32>() {
+            out_y += offset;
+        }
+    }
+
+    // Keep the result strictly *inside* the iOS window. CGRect
+    // containment is half-open on the high edge (a point with
+    // y == bounds.size.height is *outside*), so clamping to the
+    // exclusive size of the window — e.g. y == 480 on an iPhone
+    // 480-pt landscape screen — would still cause -[UIWindow
+    // pointInside:] to return false. Subtract a single point.
+    let max_x = (out_w.saturating_sub(1)) as f32;
+    let max_y = (out_h.saturating_sub(1)) as f32;
+    let out_x = out_x.clamp(0.0, max_x);
+    let out_y = out_y.clamp(0.0, max_y);
+    // Round to match touch precision of official devices.
+    (out_x.round(), out_y.round())
+}
+
 impl Window {
     /// Returns [true] if touchHLE is running on a device where we should always
     /// display fullscreen, but SDL2 will let us control the orientation, i.e.
@@ -1214,6 +1402,11 @@ impl Window {
     }
 
     fn ds_cursor_mode_active(&self) -> bool {
+        // Android uses native button and menu navigation. Never expose the
+        // desktop virtual cursor there, even if an old preference is present.
+        if cfg!(target_os = "android") {
+            return false;
+        }
         !self.controllers.is_empty()
             && (self.ds_gamepad_cursor_mode
                 || self.ds_look_forced_off
@@ -1480,10 +1673,24 @@ impl Window {
                 active: false,
             },
             stick_active: false,
+            #[cfg(target_os = "android")]
+            android_pad: Default::default(),
+            #[cfg(target_os = "android")]
+            android_input_reset_id: 0,
+            #[cfg(target_os = "android")]
+            android_menu: Default::default(),
+            #[cfg(target_os = "android")]
+            android_weapons: Default::default(),
+            #[cfg(target_os = "android")]
+            android_iap_trigger_guard: [false; 2],
+            #[cfg(target_os = "android")]
+            android_zero_g_buttons: Default::default(),
             controller_lt_down: false,
             controller_rt_down: false,
             controller_rb_down: false,
             controller_look_pending: false,
+            #[cfg(target_os = "android")]
+            controller_look_sampled: Instant::now(),
             key_stick: (0.0, 0.0),
             key_stick_last: (0.0, 0.0),
             _sensor_ctx: sensor_ctx,
@@ -1492,6 +1699,7 @@ impl Window {
             virtual_cursor_last_unsticky: None,
             mouse_touch_down: None,
             virtual_accelerometer_last: None,
+            ds_tilt_pulse: ds_tilt_pulse::TiltPulse::default(),
             ds_aim_active: false,
             ds_shake_start: None,
             ds_shake_variant: 0,
@@ -1566,88 +1774,6 @@ impl Window {
         self.last_polled = now;
         self.ds_poll_control_inbox();
 
-        fn transform_input_coords(
-            window: &Window,
-            (in_x, in_y): (f32, f32),
-            independent_of_viewport: bool,
-        ) -> (f32, f32) {
-            let (vx, vy, vw, vh) = if independent_of_viewport {
-                let (width, height) = size_for_orientation(
-                    window.device_family,
-                    window.device_orientation,
-                    NonZeroU32::new(1).unwrap(),
-                );
-                (0, 0, width, height)
-            } else {
-                window.viewport()
-            };
-            // Clamp into the viewport. On hosts (Android, large desktops) the
-            // SDL drawable is bigger than the iPhone's virtual screen and is
-            // letterboxed inside the viewport. Touches landing in the
-            // letterbox bars used to produce out-of-window iOS coordinates
-            // (e.g. y == -91 or y == 570 for a 320x460 portrait window),
-            // which made -[UIWindow hitTest:withEvent:] return nil for every
-            // such touch. The "SUPER HACK" fallback in ui_touch then forced
-            // the touch directly into the window object, bypassing all
-            // subviews — so taps near the very top/bottom of a landscape
-            // screen never reached overlay UI like CreateNewWorld dialogs
-            // or the in-game chat field. Clamping to the viewport keeps the
-            // touch on the nearest visible edge instead.
-            let in_x = in_x.clamp(vx as f32, (vx + vw) as f32);
-            let in_y = in_y.clamp(vy as f32, (vy + vh) as f32);
-            // normalize to unit square centred on origin
-            let x = (in_x - vx as f32) / vw as f32 - 0.5;
-            let y = (in_y - vy as f32) / vh as f32 - 0.5;
-            // rotate
-            //
-            // If the final EAGL presentation is not being rotated, the touch
-            // path should not rotate either. Keep hit-testing in the normal
-            // 320x480 UIKit space so EAGLView still receives the event; a
-            // separate UITouch locationInView compatibility path can remap
-            // the coordinates returned to the game.
-            let [x, y] = if std::env::var_os("TOUCHHLE_DISABLE_PRESENT_ROTATION").is_some()
-                || std::env::var_os("TOUCHHLE_DISABLE_TOUCH_ROTATION").is_some()
-            {
-                log_once!(
-                    "TOUCHHLE_DISABLE_TOUCH_ROTATION: not rotating touch hit-test coordinates [this log will only be shown once]"
-                );
-                [x, y]
-            } else {
-                let matrix = window.rotation_matrix().inverse().unwrap();
-                matrix.transform([x, y])
-            };
-
-            // back to pixels
-            let (out_w, out_h) = window.size_unrotated_unscaled();
-            let mut out_x = (x + 0.5) * out_w as f32;
-            let mut out_y = (y + 0.5) * out_h as f32;
-
-            // Optional hit-test tuning only. Do not use these unless you are
-            // deliberately testing the UIKit hit-test position.
-            if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_X_OFFSET") {
-                if let Ok(offset) = offset.parse::<f32>() {
-                    out_x += offset;
-                }
-            }
-            if let Ok(offset) = std::env::var("TOUCHHLE_HITTEST_Y_OFFSET") {
-                if let Ok(offset) = offset.parse::<f32>() {
-                    out_y += offset;
-                }
-            }
-
-            // Keep the result strictly *inside* the iOS window. CGRect
-            // containment is half-open on the high edge (a point with
-            // y == bounds.size.height is *outside*), so clamping to the
-            // exclusive size of the window — e.g. y == 480 on an iPhone
-            // 480-pt landscape screen — would still cause -[UIWindow
-            // pointInside:] to return false. Subtract a single point.
-            let max_x = (out_w.saturating_sub(1)) as f32;
-            let max_y = (out_h.saturating_sub(1)) as f32;
-            let out_x = out_x.clamp(0.0, max_x);
-            let out_y = out_y.clamp(0.0, max_y);
-            // Round to match touch precision of official devices.
-            (out_x.round(), out_y.round())
-        }
         fn transform_virt_accel_coords(window: &Window, (in_x, in_y): (i32, i32)) -> (f32, f32) {
             let (_, _, vw, vh) = window.viewport();
             let out_x = ((in_x as f32 / vw as f32) * 2.0 - 1.0).clamp(-1.0, 1.0);
@@ -1672,6 +1798,31 @@ impl Window {
                     Some(crate::options::Button::RightShoulder)
                 }
                 _ => None,
+            }
+        }
+        #[cfg(target_os = "android")]
+        fn release_android_pad_touches(window: &mut Window, options: &Options) {
+            window.android_menu.hide();
+            window.android_menu.confirm_held = false;
+            crate::ds_android_menu::clear_outline();
+            let mut released = HashMap::new();
+            if let Some((x, y, w, h)) = options.stick_to_touch.filter(|_| window.stick_active) {
+                released.insert(FingerId::StickToTouch, transform_input_coords(
+                    window, (x + w * 0.5, y + h * 0.5), true,
+                ));
+            }
+            window.stick_active = false;
+            if let Some((x, y, w, h)) = options.dpad_to_touch.filter(|_| window.dpad_state.active) {
+                released.insert(FingerId::DpadToTouch, transform_input_coords(
+                    window, (x + w * 0.5, y + h * 0.5), true,
+                ));
+            }
+            window.dpad_state = Default::default();
+            if let Some((x, y, true, _)) = window.virtual_cursor_last.take() {
+                released.insert(FingerId::VirtualCursor, transform_input_coords(window, (x, y), false));
+            }
+            if !released.is_empty() {
+                window.event_queue.push_back(Event::TouchesUp(released));
             }
         }
         fn finger_absolute_coords(window: &Window, (x, y): (f32, f32)) -> (f32, f32) {
@@ -1740,6 +1891,36 @@ impl Window {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        {
+            let elapsed = self.controller_look_sampled.elapsed().as_secs_f32().min(1.0 / 30.0);
+            self.controller_look_sampled = Instant::now();
+            if !self.controllers.is_empty()
+                && self.android_menu.scene.is_none()
+                && !self.ds_capture_suspended && !self.backgrounded
+                && !crate::ds_android_iap::in_store()
+            {
+                // A held stick keeps turning even if Android stops sending motion events.
+                let (x, y, _) = self.get_controller_stick(options, false);
+                if x != 0.0 || y != 0.0 {
+                    let (gx,gy)=ds_android_gamepad::settings().look;
+                    self.ds_look_accum.0 += x * elapsed * 1080.0 * gx;
+                    self.ds_look_accum.1 += y * elapsed * 1080.0 * gy;
+                    self.controller_look_pending = true;
+                } else if self.controller_look_pending
+                    && self.ds_look_accum.0.abs() < DS_LOOK_MOVE_THRESHOLD
+                    && self.ds_look_accum.1.abs() < DS_LOOK_MOVE_THRESHOLD
+                {
+                    self.controller_look_pending = false;
+                    self.ds_look_accum = (0.0, 0.0);
+                }
+            } else if self.controller_look_pending {
+                // A deferred move belongs only to the current gameplay view.
+                self.controller_look_pending = false;
+                self.ds_look_accum = (0.0, 0.0);
+            }
+        }
+
         // Relative-mouse look (once per frame, before the script queue is drained):
         // turn the deltas accumulated since the last frame into ONE look drag.
         {
@@ -1794,19 +1975,34 @@ impl Window {
             }
             if want {
                 let (ax, ay) = self.ds_look_accum;
+                let controller_look_pending = self.controller_look_pending;
                 self.controller_look_pending = false;
                 if !self.ds_look_dragging {
+                    // Keep coherent low-speed movement across polls. A neutral
+                    // sample clears it below, so separate pulses never add up.
+                    if !controller_look_pending
+                        || ax.hypot(ay) >= DS_CONTROLLER_LOOK_START_THRESHOLD
+                    {
+                        let (lx, ly) = ds_look_anchor();
+                        let start = transform_input_coords(self, (lx, ly), true);
+                        self.event_queue
+                            .push_back(Event::TouchesDown(HashMap::from([(FingerId::Look, start)])));
+                        self.ds_look_position = (lx, ly);
+                        self.ds_look_dragging = true;
+                        // Flush even a one-sample flick on the next poll, after
+                        // the guest has seen the initial touch.
+                        self.controller_look_pending = controller_look_pending;
+                    }
+                } else if ax.abs() >= DS_LOOK_MOVE_THRESHOLD || ay.abs() >= DS_LOOK_MOVE_THRESHOLD {
                     let (lx, ly) = ds_look_anchor();
-                    let start = transform_input_coords(self, (lx, ly), true);
-                    self.event_queue
-                        .push_back(Event::TouchesDown(HashMap::from([(FingerId::Look, start)])));
-                    self.ds_look_position = (lx, ly);
-                    self.ds_look_dragging = true;
-                    // Preserve this frame's motion; apply it after the touch has
-                    // been established for at least one frame.
-                    self.ds_look_accum = (ax, ay);
-                } else if ax.abs() >= 0.05 || ay.abs() >= 0.05 {
-                    let (lx, ly) = ds_look_anchor();
+                    // At high gain even the first delta can overshoot the
+                    // drag region. Limit one step, preserving its direction.
+                    let (ax, ay) = if controller_look_pending {
+                        let scale = (ax.abs() / 111.0).max(ay.abs() / 91.0).max(1.0);
+                        (ax / scale, ay / scale)
+                    } else {
+                        (ax, ay)
+                    };
                     let target = (
                         (self.ds_look_position.0 + ax).clamp(12.0, 468.0),
                         (self.ds_look_position.1 + ay).clamp(12.0, 308.0),
@@ -1816,7 +2012,7 @@ impl Window {
                     if reached_edge {
                         let current = transform_input_coords(self, self.ds_look_position, true);
                         let centre = transform_input_coords(self, (lx, ly), true);
-                        self.event_queue.push_back(Event::TouchesUp(HashMap::from([(
+                        self.event_queue.push_back(Event::TouchesCancelled(HashMap::from([(
                             FingerId::Look,
                             current,
                         )])));
@@ -1827,6 +2023,7 @@ impl Window {
                             )])));
                         self.ds_look_position = (lx, ly);
                         self.ds_look_accum = (ax, ay);
+                        self.controller_look_pending = controller_look_pending;
                     } else {
                         let coords = transform_input_coords(self, target, true);
                         self.event_queue
@@ -1837,6 +2034,10 @@ impl Window {
                         self.ds_look_position = target;
                         self.ds_look_accum = (0.0, 0.0);
                     }
+                } else if controller_look_pending && cfg!(target_os = "android") {
+                    // A weak held stick can take several polls to move the
+                    // active drag far enough to send a guest touch event.
+                    self.controller_look_pending = true;
                 } else {
                     self.ds_look_accum = (0.0, 0.0);
                 }
@@ -1844,10 +2045,11 @@ impl Window {
                 if self.ds_look_dragging {
                     let coords = transform_input_coords(self, self.ds_look_position, true);
                     self.event_queue
-                        .push_back(Event::TouchesUp(HashMap::from([(FingerId::Look, coords)])));
+                        .push_back(Event::TouchesCancelled(HashMap::from([(FingerId::Look, coords)])));
                     self.ds_look_dragging = false;
                 }
                 self.ds_look_accum = (0.0, 0.0);
+                self.controller_look_pending = false;
             }
         }
         if !self.ds_script.is_empty() {
@@ -2063,17 +2265,9 @@ impl Window {
                         && ds_look_mode() != DsLookMode::Off;
                     self.ds_alt_released = false;
                     self.ds_capture_suspended = true;
-                    if self.controller_lt_down {
-                        crate::window::DS_AIM_REQUEST
-                            .store(0, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    if self.controller_rt_down || self.controller_rb_down {
-                        crate::window::DS_FIRE_RELEASE_REQUEST
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    self.controller_lt_down = false;
-                    self.controller_rt_down = false;
-                    self.controller_rb_down = false;
+                    #[cfg(target_os = "android")]
+                    release_android_pad_touches(self, options);
+                    self.release_controller_combat();
                     self.ds_look_accum = (0.0, 0.0);
                     self.controller_look_pending = false;
                     self.ds_look_on = false;
@@ -2084,7 +2278,7 @@ impl Window {
                     if self.ds_look_dragging {
                         let coords = transform_input_coords(self, self.ds_look_position, true);
                         self.event_queue
-                            .push_back(Event::TouchesUp(HashMap::from([(FingerId::Look, coords)])));
+                            .push_back(Event::TouchesCancelled(HashMap::from([(FingerId::Look, coords)])));
                         self.ds_look_dragging = false;
                     }
                     continue;
@@ -2333,44 +2527,126 @@ impl Window {
                     continue;
                 }
                 E::ControllerDeviceRemoved { which, .. } => {
-                    self.controller_removed(which);
+                    if self.controller_removed(which) && cfg!(target_os = "android") {
+                        #[cfg(target_os = "android")]
+                        release_android_pad_touches(self, options);
+                        self.release_controller_combat();
+                        self.ds_look_accum = (0.0, 0.0);
+                        self.controller_look_pending = false;
+                        if self.controllers.is_empty() {
+                            self.ds_gamepad_cursor_mode = false;
+                        }
+                        controller_updated = true;
+                    }
                     continue;
                 }
-                // Note that accelerometer simulation with analog sticks is
-                // handled with polling, rather than being event-based.
-                E::ControllerButtonUp { button, .. } | E::ControllerButtonDown { button, .. } => {
+                E::ControllerButtonUp { button, which, .. }
+                | E::ControllerButtonDown { button, which, .. } => {
+                    if cfg!(target_os = "android") && (self.ds_capture_suspended
+                        || !self.controllers.iter().any(|pad| pad.instance_id() == which))
+                    {
+                        continue;
+                    }
+                    #[cfg(target_os = "android")]
+                    {
+                        use sdl2::controller::Button as B;
+                        use crate::ds_android_nav::Action;
+                        use crate::ds_android_pad::ZeroGButton;
+                        let down = matches!(event, E::ControllerButtonDown { .. });
+                        let zero_g_button = match button {
+                            B::RightStick if map_android_pad_button(button) == Some(B::LeftStick) => {
+                                Some(ZeroGButton::RightStick)
+                            }
+                            B::DPadUp => Some(ZeroGButton::DpadUp),
+                            _ => None,
+                        };
+                        let fresh_zero_g_edge = zero_g_button
+                            .is_some_and(|source| self.android_zero_g_buttons.edge(source, which, down));
+                        let fresh_confirm = button != B::A
+                            || !std::mem::replace(&mut self.android_menu.confirm_held, down);
+                        let bench = self.android_menu.scene.is_some_and(|(_, page, _)| {
+                            crate::ds_android_nav::bench_page(page)
+                        });
+                        if !bench && crate::ds_android_iap::pad(button, down, fresh_confirm) {
+                            self.release_controller_combat();
+                            continue;
+                        }
+                        if button == B::Back {
+                            continue; // Android Activity owns the return action.
+                        }
+                        if button == B::LeftStick && ds_android_gamepad::manual_sprint() {
+                            if (!down || self.android_menu.scene.is_none()) && self.android_pad.sprint_click(down) {
+                                echo!("[DSandroidPad] L3 manual sprint={}", self.android_pad.sprint_latched);
+                            }
+                            continue;
+                        }
+                        if self.android_menu.scene.is_some() {
+                            let action=match button {
+                                B::A=>Some(Action::Confirm), B::B=>Some(Action::Back),
+                                B::DPadUp=>Some(Action::Up),B::DPadDown=>Some(Action::Down),
+                                B::DPadLeft=>Some(Action::Left),B::DPadRight=>Some(Action::Right),
+                                _=>None
+                            };
+                            if let Some(cmd)=action {
+                                if down && (!bench || fresh_confirm) {self.android_menu.push(cmd);}
+                                continue;
+                            }
+                            if bench { continue; }
+                            if map_android_pad_button(button)!=Some(B::Start) {continue;}
+                        }
+                        if let Some(source) = zero_g_button {
+                            if down && !fresh_zero_g_edge {
+                                continue;
+                            }
+                            if fresh_zero_g_edge && !crate::ds_android_iap::in_store()
+                                && !self.backgrounded && !self.ds_capture_suspended
+                                && self.controllers.iter().any(|pad| pad.instance_id() == which
+                                    && pad.axis(sdl2::controller::Axis::TriggerLeft) > 16000)
+                            {
+                                if source == ZeroGButton::RightStick {
+                                    self.android_pad.zero_g.get_or_insert(source);
+                                    continue;
+                                }
+                                self.android_pad.zero_g = Some(source);
+                            }
+                        }
+                        let direction=match button {
+                            B::DPadUp=>Some(0),B::DPadRight=>Some(1),
+                            B::DPadDown=>Some(2),B::DPadLeft=>Some(3),_=>None
+                        };
+                        if let Some(direction)=direction {
+                            self.android_weapons.update(direction,down,crate::ds_android_pad::ms());
+                            continue;
+                        }
+                    }
+                    #[cfg(target_os = "android")]
+                    let Some(button) = map_android_pad_button(button) else { continue; };
                     controller_updated = true;
                     let semantic_down = matches!(event, E::ControllerButtonDown { .. });
+                    #[cfg(target_os = "android")]
+                    if button == sdl2::controller::Button::Start {
+                        if semantic_down {
+                            crate::ds_android_menu::request_pause();
+                        }
+                        continue;
+                    }
+                    #[cfg(not(target_os = "android"))]
                     if button == sdl2::controller::Button::Start {
                         if semantic_down {
                             self.ds_gamepad_cursor_mode = !self.ds_gamepad_cursor_mode;
                             if self.ds_gamepad_cursor_mode {
-                                if self.controller_lt_down {
-                                    crate::window::DS_AIM_REQUEST
-                                        .store(0, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                if self.controller_rt_down || self.controller_rb_down {
-                                    crate::window::DS_FIRE_RELEASE_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                self.controller_lt_down = false;
-                                self.controller_rt_down = false;
-                                self.controller_rb_down = false;
-                                self.ds_aim_active = false;
+                                self.release_controller_combat();
                             }
                             self.ds_look_accum = (0.0, 0.0);
                             self.controller_look_pending = false;
                             echo!(
                                 "[DSpad] Start -> gamepad cursor {}",
-                                if self.ds_gamepad_cursor_mode {
-                                    "ON (right stick moves, A clicks, B exits)"
-                                } else {
-                                    "OFF (right stick returns to camera)"
-                                }
+                                if self.ds_gamepad_cursor_mode { "ON" } else { "OFF" }
                             );
                         }
                         continue;
                     }
+                    #[cfg(not(target_os = "android"))]
                     if self.ds_gamepad_cursor_mode {
                         if button == sdl2::controller::Button::B && semantic_down {
                             self.ds_gamepad_cursor_mode = false;
@@ -2386,6 +2662,13 @@ impl Window {
                         // Never leak X/Y/LB/RB/DPad into gameplay actions.
                         continue;
                     }
+                    // Canonical action slots 8/9, independent of physical stick mapping.
+                    #[cfg(target_os = "android")]
+                    match button {
+                        sdl2::controller::Button::LeftStick => {self.android_pad.locate|=semantic_down;continue;}
+                        sdl2::controller::Button::RightStick => {self.android_pad.turn|=semantic_down;continue;}
+                        _=>{}
+                    }
                     let Some(button) = translate_button(button) else {
                         continue;
                     };
@@ -2396,6 +2679,9 @@ impl Window {
                         let handled = match button {
                             crate::options::Button::A => {
                                 if semantic_down {
+                                    #[cfg(target_os = "android")]
+                                    DS_PAD_INTERACT.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    #[cfg(not(target_os = "android"))]
                                     crate::window::DS_EKEY_INTERACT
                                         .store(true, std::sync::atomic::Ordering::Relaxed);
                                     echo!("[DSpad] A -> interact/QTE");
@@ -2427,25 +2713,30 @@ impl Window {
                                 true
                             }
                             crate::options::Button::LeftShoulder => {
+                                #[cfg(target_os = "android")]
+                                self.android_pad.context_edge(semantic_down);
+                                #[cfg(not(target_os = "android"))]
                                 if semantic_down {
-                                    crate::window::DS_CONTEXT_COMBAT_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                                    echo!("[DSpad] LB -> melee/stomp by HUD selection");
+                                        crate::window::DS_CONTEXT_COMBAT_REQUEST
+                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                        echo!("[DSpad] LB -> melee/stomp by HUD selection");
                                 }
                                 true
                             }
                             crate::options::Button::RightShoulder => {
+                                #[cfg(target_os = "android")]
+                                if self.controller_rb_down!=semantic_down {
+                                    self.controller_rb_down=semantic_down;
+                                    self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,semantic_down);
+                                    self.trace_pad_edge("bound_button", None);
+                                }
+                                #[cfg(not(target_os = "android"))]
                                 if semantic_down && self.controller_lt_down {
-                                    self.controller_rb_down = true;
-                                    crate::window::DS_FIRE_MODE_REQUEST
-                                        .store(1, std::sync::atomic::Ordering::Relaxed);
-                                    echo!("[DSpad] RB while aiming -> primary mode");
-                                } else if semantic_down {
-                                    echo!("[DSpad] RB ignored: LT is not held");
-                                } else if self.controller_rb_down {
-                                    self.controller_rb_down = false;
-                                    crate::window::DS_FIRE_RELEASE_REQUEST
-                                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                                    self.controller_rb_down=true;
+                                    crate::window::DS_FIRE_MODE_REQUEST.store(1,std::sync::atomic::Ordering::Relaxed);
+                                } else if !semantic_down && self.controller_rb_down {
+                                    self.controller_rb_down=false;
+                                    crate::window::DS_FIRE_RELEASE_REQUEST.store(true,std::sync::atomic::Ordering::Relaxed);
                                 }
                                 true
                             }
@@ -2493,6 +2784,8 @@ impl Window {
                             }
                         }
 
+                        // Android samples the held directions alongside the stick.
+                        if cfg!(target_os = "android") { continue; }
                         // Compute center
                         let cx = x + w * 0.5;
                         let cy = y + h * 0.5;
@@ -2773,13 +3066,36 @@ impl Window {
                         continue;
                     }
                 }
-                E::ControllerAxisMotion { axis, value, .. } => {
+                E::ControllerAxisMotion { axis, value, which, .. } => {
+                    if cfg!(target_os = "android") && (self.ds_capture_suspended
+                        || !self.controllers.iter().any(|pad| pad.instance_id() == which))
+                    {
+                        continue;
+                    }
                     controller_updated = true;
+                    #[cfg(target_os = "android")]
+                    {
+                        use sdl2::controller::Axis;
+                        let trigger = match axis {
+                            Axis::TriggerLeft => Some(0), Axis::TriggerRight => Some(1), _ => None,
+                        };
+                        let station = crate::ds_android_iap::in_store();
+                        if let Some(index) = trigger {
+                            if station || self.android_iap_trigger_guard[index] {
+                                self.android_iap_trigger_guard[index] = value >= 6000;
+                                continue;
+                            }
+                        }
+                        if station { continue; }
+                    }
+                    #[cfg(target_os = "android")]
+                    if self.android_menu.scene.is_some() { continue; }
                     let norm = (value as f32 / 32768.0).clamp(-1.0, 1.0);
                     if axis == sdl2::controller::Axis::RightX
                         || axis == sdl2::controller::Axis::RightY
                     {
-                        if self.ds_cursor_mode_active() {
+                        if cfg!(target_os = "android") || self.ds_cursor_mode_active() {
+                            // Android samples the held stick once per frame.
                             // In cursor mode right stick owns the pointer only;
                             // it must not also enqueue a camera-look gesture.
                             continue;
@@ -2803,49 +3119,32 @@ impl Window {
                         continue;
                     }
                     if axis == sdl2::controller::Axis::TriggerLeft {
-                        if self.ds_gamepad_cursor_mode {
-                            continue;
-                        }
                         if value > 16000 && !self.controller_lt_down {
-                            self.controller_lt_down = true;
-                            self.ds_aim_active = true;
-                            crate::window::DS_AIM_REQUEST
-                                .store(1, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] LT down -> native aiming");
+                            self.set_pad_aim(true);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("LT", Some(value));
                         } else if value < 6000 && self.controller_lt_down {
-                            self.controller_lt_down = false;
-                            self.ds_aim_active = false;
-                            if self.controller_rt_down || self.controller_rb_down {
-                                crate::window::DS_FIRE_RELEASE_REQUEST
-                                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-                            crate::window::DS_AIM_REQUEST
-                                .store(0, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] LT up -> native aim release");
+                            self.set_pad_aim(false);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("LT", Some(value));
                         }
                         continue;
                     }
                     if axis == sdl2::controller::Axis::TriggerRight {
-                        if self.ds_gamepad_cursor_mode {
-                            continue;
-                        }
                         if value > 16000 && !self.controller_rt_down {
-                            self.controller_rt_down = true;
-                            if self.controller_lt_down {
-                                crate::window::DS_FIRE_MODE_REQUEST
-                                    .store(2, std::sync::atomic::Ordering::Relaxed);
-                                echo!("[DSpad] RT while aiming -> secondary mode");
-                            } else {
-                                echo!("[DSpad] RT ignored: LT is not held");
-                            }
+                            self.set_pad_right_trigger(true);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("RT", Some(value));
                         } else if value < 6000 && self.controller_rt_down {
-                            self.controller_rt_down = false;
-                            crate::window::DS_FIRE_RELEASE_REQUEST
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
-                            echo!("[DSpad] RT up");
+                            self.set_pad_right_trigger(false);
+                            #[cfg(target_os = "android")]
+                            self.trace_pad_edge("RT", Some(value));
                         }
                         continue;
                     }
+                    // A held Android stick can send just one motion event. It
+                    // drives native movement at every present, never a drag too.
+                    if cfg!(target_os = "android") { continue; }
                     let Some((x, y, w, h)) = options.stick_to_touch else {
                         continue;
                     };
@@ -2883,6 +3182,13 @@ impl Window {
                     }
                 }
                 E::AppWillEnterBackground { .. } => {
+                    #[cfg(target_os = "android")]
+                    {
+                        release_android_pad_touches(self, options);
+                        self.release_controller_combat();
+                        self.ds_look_accum = (0.0, 0.0);
+                        self.controller_look_pending = false;
+                    }
                     #[cfg(target_os = "android")]
                     if let Some(actor)=self.render_actor.get(){actor.suspend().expect("Render owner background parking");}
                     log!("Received app-will-resign-active event.");
@@ -3413,6 +3719,8 @@ impl Window {
             self.event_queue.push_back(produced);
         }
 
+        #[cfg(target_os = "android")]
+        self.sample_android_pad(options);
         if controller_updated || self.ds_cursor_mode_active() {
             let (new_x, new_y, pressed, pressed_changed, moved) =
                 self.update_virtual_cursor(options);
@@ -3462,6 +3770,14 @@ impl Window {
                     self.backgrounded = false;
                     self.high_priority_event = Some(Event::AppDidBecomeActive);
                 }
+                #[cfg(target_os = "android")]
+                Some(E::ControllerDeviceAdded { which, .. }) => self.controller_added(which),
+                #[cfg(target_os = "android")]
+                Some(E::ControllerDeviceRemoved { which, .. }) => {
+                    if self.controller_removed(which) && self.controllers.is_empty() {
+                        self.ds_gamepad_cursor_mode = false;
+                    }
+                }
                 Some(E::AppTerminating { .. }) => {
                     log!("Received app-will-terminate event while backgrounded.");
                     self.high_priority_event = Some(Event::AppWillTerminate);
@@ -3507,6 +3823,7 @@ impl Window {
             Event::TouchesDown(m) => ("rawdown", m),
             Event::TouchesMove(m) => ("rawmove", m),
             Event::TouchesUp(m) => ("rawup", m),
+            Event::TouchesCancelled(m) => ("rawcancel", m),
             _ => return,
         };
         let frame = DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
@@ -3610,18 +3927,194 @@ impl Window {
             "New controller connected: {}. Left stick = device tilt. Right stick = touch input (press the stick or shoulder button to tap/hold).",
             controller_name
         );
+        if self.controllers.iter().any(|pad| pad.instance_id() == controller.instance_id()) {
+            return;
+        }
         self.controllers.push(controller);
     }
-    fn controller_removed(&mut self, instance_id: u32) {
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_drawable(&self)->(u32,u32){self.window.drawable_size()}
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_menu_allowed(&self)->bool{
+        !self.controllers.is_empty() && !self.ds_capture_suspended && !self.backgrounded
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_station_release_input(&mut self) {
+        self.release_controller_combat();
+        self.ds_look_accum = (0.0, 0.0);
+        self.controller_look_pending = false;
+        if self.ds_look_dragging {
+            let point = transform_input_coords(self, self.ds_look_position, true);
+            self.event_queue.push_back(Event::TouchesCancelled(HashMap::from([(FingerId::Look, point)])));
+            self.ds_look_dragging = false;
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn sample_android_pad(&mut self, options: &Options) {
+        use crate::ds_android_pad::ZeroGButton;
+        use sdl2::controller::{Axis, Button};
+        self.android_zero_g_buttons.release_missing(|source, id| {
+            self.controllers.iter().any(|pad| pad.instance_id() == id && pad.button(match source {
+                ZeroGButton::RightStick => Button::RightStick,
+                ZeroGButton::DpadUp => Button::DPadUp,
+            }))
+        });
+        if self.controllers.is_empty() || self.ds_capture_suspended || self.backgrounded
+        {
+            self.release_controller_combat();
+            return;
+        }
+        let (x,y,_)=self.get_controller_stick(options,true);
+        if crate::ds_android_iap::in_store() {
+            crate::ds_android_iap::stick(x, y);
+            for (i, axis) in [Axis::TriggerLeft, Axis::TriggerRight].into_iter().enumerate() {
+                self.android_iap_trigger_guard[i] = self.controllers.iter().any(|pad| pad.axis(axis) >= 6000);
+            }
+            self.android_menu.wait_neutral = true;
+            self.release_controller_combat();
+            return;
+        }
+        self.android_menu.sample(x,y);
+        if self.android_menu.scene.is_some() {
+            self.release_controller_combat();
+            return;
+        }
+        // Let the guest resolve the chord before dispatching the D-pad queue.
+        // The original D-pad press remains in order if Up is a weapon command.
+        if self.android_pad.zero_g != Some(ZeroGButton::DpadUp) {
+            if let Some(index) = self.poll_android_weapon() {
+                self.android_pad.weapon = Some(index);
+            }
+        }
+        // Poll for lost releases, but never manufacture a press on resume.
+        if self.controller_lt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerLeft) < 6000) {
+            self.set_pad_aim(false);
+            self.trace_pad_edge("LT_poll_up", None);
+        }
+        if self.controller_rt_down && self.controllers.iter().all(|c| c.axis(Axis::TriggerRight) < 6000) {
+            self.set_pad_right_trigger(false);
+            self.trace_pad_edge("RT_poll_up", None);
+        }
+        if self.controller_rb_down {
+            let button = ANDROID_PAD_BUTTONS[android_pad_bindings().primary_button()];
+            if self.controllers.iter().all(|c| !c.button(button)) {
+                self.controller_rb_down = false;
+                self.android_pad.fire_control(false,ds_android_gamepad::settings().toggle_fire,false);
+                self.trace_pad_edge("bound_poll_up", None);
+            }
+        }
+        self.android_pad.direction(if self.android_menu.wait_neutral {(0.,0.)} else {(x,y)});
+    }
+
+    // Only transitions reach this path. Never log each stick packet or frame.
+    #[cfg(target_os = "android")]
+    fn trace_pad_edge(&self, source: &str, value: Option<i16>) {
+        log!(
+            "[DSandroidPad] t_ms={} edge={} sdl={:?} lt={} rt={} bound={} aim={} fire={:?} toggle={}",
+            crate::ds_android_pad::ms(), source, value, self.controller_lt_down,
+            self.controller_rt_down, self.controller_rb_down, self.android_pad.aim,
+            self.android_pad.fire, self.android_pad.toggle
+        );
+    }
+
+    fn set_pad_aim(&mut self, down: bool) {
+        self.controller_lt_down = down;
+        self.ds_aim_active = down;
+        #[cfg(target_os = "android")]
+        {
+            self.android_pad.lt_edge(down,ds_android_gamepad::settings().toggle_aim);
+            self.ds_aim_active=self.android_pad.aim;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            if !down && (self.controller_rt_down || self.controller_rb_down) {
+                DS_FIRE_RELEASE_REQUEST.store(true, Relaxed);
+            }
+            DS_AIM_REQUEST.store(down as i32, Relaxed);
+        }
+    }
+
+    fn set_pad_right_trigger(&mut self, down: bool) {
+        self.controller_rt_down = down;
+        #[cfg(target_os = "android")]
+        self.android_pad.fire_control(true,ds_android_gamepad::settings().toggle_fire,down);
+        #[cfg(not(target_os = "android"))]
+        if down && self.controller_lt_down {
+            DS_FIRE_MODE_REQUEST.store(2, std::sync::atomic::Ordering::Relaxed);
+        } else if !down {
+            DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn release_controller_combat(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            self.android_input_reset_id = self.android_input_reset_id.wrapping_add(1);
+            DS_PAD_INTERACT.store(false, std::sync::atomic::Ordering::Relaxed);
+            if self.controller_lt_down || self.controller_rt_down || self.controller_rb_down || self.android_pad.aim {
+                self.trace_pad_edge("before_reset", None);
+            }
+            self.android_pad = Default::default();
+            self.android_weapons = Default::default();
+            self.stop_android_zero_g_shake();
+            self.ds_aim_active = false;
+        }
+        if self.controller_lt_down { self.set_pad_aim(false); }
+        #[cfg(not(target_os = "android"))]
+        if self.controller_rt_down || self.controller_rb_down {
+            DS_FIRE_MODE_REQUEST.store(0, std::sync::atomic::Ordering::Relaxed);
+            DS_FIRE_RELEASE_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.controller_lt_down = false;
+        self.controller_rt_down = false;
+        self.controller_rb_down = false;
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn poll_android_weapon(&mut self) -> Option<usize> {
+        self.android_weapons.poll(crate::ds_android_pad::ms())
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn cancel_android_dpad_up(&mut self) {
+        self.android_weapons.cancel_direction(0);
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn start_android_zero_g_shake(&mut self) {
+        self.ds_shake_amp = 6.0;
+        self.ds_shake_freq = 4.0;
+        self.ds_shake_dur = 3.0;
+        self.ds_shake_axis = 3;
+        self.ds_shake_start = Some(std::time::Instant::now());
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_zero_g_shaking(&self) -> bool {
+        self.ds_shake_start.is_some_and(|start| start.elapsed().as_secs_f32() < self.ds_shake_dur)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn stop_android_zero_g_shake(&mut self) {
+        self.ds_shake_start = None;
+    }
+
+    fn controller_removed(&mut self, instance_id: u32) -> bool {
         let Some(idx) = self
             .controllers
             .iter()
             .position(|controller| controller.instance_id() == instance_id)
         else {
-            return;
+            return false;
         };
         let controller = self.controllers.remove(idx);
         log!("Warning: Controller disconnected: {}", controller.name());
+        true
     }
     pub fn print_accelerometer_notice(&self, options: &Options) {
         log!("This app uses the accelerometer.");
@@ -3720,6 +4213,9 @@ impl Window {
                 // SDL2 reports acceleration in units of m/s^2.
                 let gravity: f32 = 9.80665; // SDL_STANDARD_GRAVITY
                 let (x, y, z) = (x / gravity, y / gravity, z / gravity);
+                if cfg!(target_os = "android") {
+                    return self.ds_tilt_pulse.apply((x, y, z), Instant::now());
+                }
                 return (x, y, z);
             }
         }
@@ -3791,8 +4287,17 @@ impl Window {
     /// return the new position, pressed state, whether the press state changed
     /// and whether the cursor moved.
     fn update_virtual_cursor(&mut self, options: &Options) -> (f32, f32, bool, bool, bool) {
+        if cfg!(target_os = "android") {
+            self.virtual_cursor_last = None;
+            self.virtual_cursor_last_unsticky = None;
+            return (0.0, 0.0, false, false, false);
+        }
         // Get right analog stick input. The range is [-1, 1] on each axis.
-        let (x, y, pressed) = self.get_controller_stick(options, false);
+        let (x, y, pressed) = if cfg!(target_os = "android") && !self.ds_cursor_mode_active() {
+            (0.0, 0.0, false)
+        } else {
+            self.get_controller_stick(options, false)
+        };
 
         // The cursor is intended to only show up once you move the analog stick
         // out of its deadzone, or while the button is held.
@@ -3900,8 +4405,18 @@ impl Window {
             } else {
                 (Axis::RightX, Axis::RightY, Button::RightStick, Button::A)
             };
-            x += convert_axis(controller.axis(x_axis), options.deadzone);
-            y += convert_axis(controller.axis(y_axis), options.deadzone);
+            #[cfg(not(target_os = "android"))]
+            let deadzone = options.deadzone;
+            #[cfg(target_os = "android")]
+            let deadzone = if left {ds_android_gamepad::settings().move_deadzone}
+                else {ds_android_gamepad::settings().look_deadzone};
+            x += convert_axis(controller.axis(x_axis), deadzone);
+            y += convert_axis(controller.axis(y_axis), deadzone);
+            #[cfg(target_os = "android")]
+            if !left {
+                pressed |= controller.button(ANDROID_PAD_BUTTONS[android_pad_bindings().interact_button()]);
+                continue;
+            }
             pressed |= controller.button(button1);
             pressed |= controller.button(button2);
         }
@@ -3994,6 +4509,8 @@ impl Window {
         Ok(GLContext {inner:std::mem::ManuallyDrop::new(gl_ctx),raw,
             #[cfg(target_os = "android")]
             actor,
+            #[cfg(target_os = "android")]
+            procedures: Default::default(),
         })
     }
 
@@ -4112,6 +4629,8 @@ impl Window {
         };
 
         #[cfg(target_os = "android")]
+        let _swap_time = crate::ds_execution_profile::exact_host_scope("<GL-swap>");
+        #[cfg(target_os = "android")]
         if let Some(actor)=self.render_actor.get() {actor.swap();}
         else {self.window.gl_swap_window();}
         #[cfg(not(target_os = "android"))]
@@ -4151,6 +4670,8 @@ impl Window {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        let _swap_time = crate::ds_execution_profile::exact_host_scope("<GL-swap>");
         #[cfg(target_os = "android")]
         if let Some(actor)=self.render_actor.get() {actor.swap();}
         else {self.window.gl_swap_window();}
@@ -4291,28 +4812,105 @@ impl Window {
         // Optional edge-to-edge presentation for phones whose physical screen
         // is much wider than the game's original 3:2 iPhone panel. Keeping the
         // original aspect is the default; stretching is explicit because it
-        // changes the intended composition.
+        // changes the intended composition. R7 full-frame never uses it: it
+        // changes the guest frame instead, so the result is neither stretched
+        // nor cropped.
         if std::env::var("TOUCHHLE_DS_VIEWPORT_STRETCH").as_deref() == Ok("1") {
             log_once!("[DSviewport] stretching full 3:2 guest frame to the physical window");
             return (0, 0, screen_width, screen_height);
         }
 
-        let app_aspect = app_width as f32 / app_height as f32;
-        let screen_aspect = screen_width as f32 / screen_height as f32;
-        let (scaled_width, scaled_height) = if app_aspect < screen_aspect {
-            (
-                (screen_height as f32 * app_aspect).round() as u32,
-                screen_height,
-            )
-        } else {
-            (
-                screen_width,
-                (screen_width as f32 / app_aspect).round() as u32,
-            )
+        let viewport =
+            crate::ds_display_frame::fit_viewport(app_width, app_height, screen_width, screen_height);
+        self.log_display_frame(app_width, app_height, screen_width, screen_height, viewport);
+        viewport
+    }
+
+    /// Record the real presentation geometry once per drawable shape.
+    ///
+    /// The recorded values are the ones actually used for this frame, so a
+    /// rotation, an SDL surface rebuild or a split-view resize produces a new
+    /// line instead of silently reusing a stale viewport. `fullframe` says
+    /// whether the guest frame came from the measured drawable
+    /// (`src/ds_full_frame.rs`) or from the original 3:2 device panel.
+    fn log_display_frame(
+        &self,
+        app_width: u32,
+        app_height: u32,
+        screen_width: u32,
+        screen_height: u32,
+        viewport: (u32, u32, u32, u32),
+    ) {
+        static LAST: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(u64::MAX);
+        let (x, y, width, height) = viewport;
+        let rotation = match self.device_orientation {
+            DeviceOrientation::Portrait => 0u64,
+            DeviceOrientation::PortraitUpsideDown => 1,
+            DeviceOrientation::LandscapeLeft => 2,
+            DeviceOrientation::LandscapeRight => 3,
         };
-        let x = (screen_width - scaled_width) / 2;
-        let y = (screen_height - scaled_height) / 2;
-        (x, y, scaled_width, scaled_height)
+        // Logged once per *presentation shape*, not just per drawable extent:
+        // the guest frame, the rotation and the fitted viewport are all part of
+        // what a player sees, so a rotation into landscape (the usual Android
+        // startup path) and any later resize must produce a fresh line rather
+        // than reusing the stale pre-rotation one.
+        let mut key: u64 = screen_width as u64;
+        for part in [
+            screen_height as u64,
+            x as u64,
+            y as u64,
+            width as u64,
+            height as u64,
+            rotation,
+            app_width as u64,
+            app_height as u64,
+        ] {
+            key = key.wrapping_mul(0x0000_0100_0000_01b3).wrapping_add(part);
+        }
+        if LAST.swap(key, std::sync::atomic::Ordering::Relaxed) == key {
+            return;
+        }
+        let bars = screen_width.saturating_sub(width) > 1 || screen_height.saturating_sub(height) > 1;
+        log!(
+            "[DSviewport] drawable={}x{} guest_frame={}x{} viewport={}x{}+{}+{} rotation={:?} \
+             fullframe={} application_bars={}",
+            screen_width,
+            screen_height,
+            app_width,
+            app_height,
+            width,
+            height,
+            x,
+            y,
+            self.device_orientation,
+            crate::ds_full_frame::guest_frame().is_some(),
+            if bars { "yes" } else { "no" }
+        );
+        if bars {
+            // Not a failure by itself: an SDL surface that came back with a
+            // different shape than the guest frame can only be fitted without
+            // distortion. It must never be stretched or cropped instead.
+            log!(
+                "[DSviewport] the guest frame and the drawable disagree on aspect; \
+                 fitting uniformly (no stretch, no crop). Host-drawn controls follow \
+                 the live safe area."
+            );
+        }
+        let insets = crate::ds_full_frame::insets();
+        crate::ds_startup_report::display_frame(
+            (screen_width, screen_height),
+            crate::ds_full_frame::guest_frame().unwrap_or((app_width, app_height)),
+            viewport,
+            match self.device_orientation {
+                DeviceOrientation::Portrait => "portrait",
+                DeviceOrientation::PortraitUpsideDown => "portrait-upside-down",
+                DeviceOrientation::LandscapeLeft => "landscape-left",
+                DeviceOrientation::LandscapeRight => "landscape-right",
+            },
+            crate::ds_full_frame::guest_frame().is_some(),
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
     }
 
     /// Special offset to add to y co-ordinates, only when drawing to screen.

@@ -5,6 +5,9 @@
  */
 //! EAGL.
 
+#[path="eagl_fog_probe.rs"]
+mod fog_probe;
+
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
 use crate::frameworks::core_animation::ca_eagl_layer::{
     find_fullscreen_eagl_layer, get_pixels_vec_for_presenting, present_pixels,
@@ -29,6 +32,23 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// This is called only from a guest EAGL present, after the quality pass.
+/// Never record a Core Animation-only swap or the Android diagnostic HUD.
+#[cfg(target_os = "android")]
+unsafe fn capture_game_viewport(gles: &mut dyn GLES, view: (u32, u32, u32, u32)) {
+    use crate::ds_mobile_frame_dump as dump;
+    if dump::remaining() <= 0 { return; }
+    let frame = crate::window::DS_FRAME_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
+    dump::present(frame, view, |buf| {
+        let mut pack = 4;
+        gles.GetIntegerv(gles11::PACK_ALIGNMENT, &mut pack);
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, 1);
+        gles.ReadPixels(view.0 as _, view.1 as _, view.2 as _, view.3 as _,
+            gles11::RGBA, gles11::UNSIGNED_BYTE, buf.as_mut_ptr().cast());
+        gles.PixelStorei(gles11::PACK_ALIGNMENT, pack);
+    });
+}
 
 // These are used by the EAGLDrawable protocol implemented by CAEAGLayer.
 // Since these have the ABI of constant symbols rather than literal constants,
@@ -96,6 +116,7 @@ fn effective_eagl_api(requested: EAGLRenderingAPI, prefer_gles2_context: bool) -
 
 #[derive(Default)]
 pub(super) struct EAGLContextHostObject {
+    pub(super) shader_compat: Rc<RefCell<crate::gles::ds_fog_scope::GuestState>>,
     pub(super) gles_ctx: Option<Box<dyn GLESContext>>,
     present_state: Rc<RefCell<crate::gles::present::PresentState>>,
     transfer_state: Rc<RefCell<TransferState>>,
@@ -129,6 +150,7 @@ pub(super) struct EAGLContextHostObject {
     /// other. The colour attachment remains shared because the guest's drawable
     /// colour renderbuffer is shared.
     pub(super) msaa_depth_by_fbo: HashMap<GLuint, GLuint>,
+    pub(super) render_quarters: i32,
     pub(super) msaa_samples: GLsizei,
     /// Reused source FBO for the slow glReadPixels present path. This field is
     /// owned by the EAGL context, so GL object lifetime and context switches
@@ -138,6 +160,27 @@ pub(super) struct EAGLContextHostObject {
 }
 impl HostObject for EAGLContextHostObject {}
 
+/// Resolve exactly the same effective owner as GL dispatch (including main-thread fallback).
+pub(super) fn shader_compat_state(env:&mut Environment)->Option<Rc<RefCell<crate::gles::ds_fog_scope::GuestState>>> {
+    let context=env.framework_state.opengles.effective_ctx_id(env.current_thread)?;
+    let object=env.objc.borrow::<EAGLContextHostObject>(context);
+    object.shader_compat.borrow().enabled().then(||object.shader_compat.clone())
+}
+pub(crate) fn shader_opening_fog_range(env:&mut Environment,renderer:u32,frame:u64,start:f32,end:f32)->Option<(f32,f32)> {
+    let context=env.framework_state.opengles.effective_ctx_id(env.current_thread)?;
+    let object=env.objc.borrow::<EAGLContextHostObject>(context);
+    if object.api!=2 {return None;}
+    let state=object.shader_compat.clone();
+    let result=state.borrow_mut().opening_range(renderer,frame,start,end); result
+}
+pub(super) fn shader_no_fog_key(env:&mut Environment)->Option<u32> {
+    let context=env.framework_state.opengles.effective_ctx_id(env.current_thread)?;
+    let object=env.objc.borrow::<EAGLContextHostObject>(context);
+    if object.api<2 {return None;}
+    let result=object.shader_compat.borrow().selected_key();result
+}
+
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -146,6 +189,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 + (id)alloc {
     let host_object = Box::new(EAGLContextHostObject {
+        shader_compat: Default::default(),
         gles_ctx: None,
         present_state: Default::default(),
         transfer_state: Default::default(),
@@ -158,6 +202,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         msaa_color_renderbuffer: None,
         msaa_depth_renderbuffer: None,
         msaa_depth_by_fbo: HashMap::new(),
+        render_quarters: super::sampling::BASE,
         msaa_samples: 0,
         readback_fbo: None,
         mapped_buffers: HashMap::new(),
@@ -204,6 +249,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         return msg![env; this initWithAPI:api];
     }
 
+    let shared_shader_namespace=env.objc.borrow::<EAGLContextHostObject>(group).shader_compat.borrow().namespace.clone();
     let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
     let prev_context = env.objc.borrow_mut::<EAGLContextHostObject>(group).gles_ctx.as_mut().unwrap();
 
@@ -232,9 +278,11 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(gles_ins);
     env.objc.borrow_mut::<EAGLContextHostObject>(this).api = effective_api;
+    *env.objc.borrow_mut::<EAGLContextHostObject>(this).shader_compat.borrow_mut()=Default::default();
 
     env.window.as_mut().unwrap().set_share_with_current_context(false);
 
+    env.objc.borrow_mut::<EAGLContextHostObject>(this).shader_compat.borrow_mut().namespace=shared_shader_namespace;
     env.objc.borrow_mut::<EAGLContextHostObject>(this).renderbuffer_drawable_bindings = env.objc.borrow::<EAGLContextHostObject>(group).renderbuffer_drawable_bindings.clone();
     this
 }
@@ -267,6 +315,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(gles_ins);
     env.objc.borrow_mut::<EAGLContextHostObject>(this).api = effective_api;
+    *env.objc.borrow_mut::<EAGLContextHostObject>(this).shader_compat.borrow_mut()=Default::default();
 
     this
 }
@@ -405,7 +454,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
     let internalformat = gles11::RGBA8_OES;
 
-    let (width, height) = {
+    let (mut width, mut height) = {
         // ULTRAHLE_MINIONJUMP_RENDERBUFFER_BEGIN
         if matches!(
             env.bundle.bundle_identifier(),
@@ -524,6 +573,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // Run the actual GL storage allocation inside a nested scope so that
     // `window` (which mutably borrows `env.window`) is dropped before we need
     // to call `retain`/`release` with a full `&mut env` borrow below.
+    let base = (width, height);
+    let requested = super::sampling::preference(std::env::var("TOUCHHLE_DS_SUPERSAMPLE").ok().as_deref());
+    let mut quarters = requested;
     let renderbuffer_result: Option<u32> = {
         let window = env.window.as_mut().expect("OpenGL ES is not supported in headless mode");
         match super::sync_context(
@@ -547,8 +599,27 @@ pub const CLASSES: ClassExports = objc_classes! {
                 // Clear any pre-existing error so we can detect failure of the
                 // storage allocation reliably.
                 unsafe { while gles.GetError() != gles11::NO_ERROR {} }
-                unsafe { gles.RenderbufferStorageOES(target, internalformat, width.try_into().unwrap(), height.try_into().unwrap()); }
-                let needs_fallback = unsafe { gles.GetError() != gles11::NO_ERROR };
+                let mut limit = i32::MAX;
+                if quarters > super::sampling::BASE {
+                    // Both the renderbuffer and the presentation texture must fit.
+                    let (mut rb, mut tex) = (0, 0);
+                    unsafe {
+                        gles.GetIntegerv(0x84e8, &mut rb);
+                        gles.GetIntegerv(gles11::MAX_TEXTURE_SIZE, &mut tex);
+                        if gles.GetError() == gles11::NO_ERROR { limit = rb.min(tex); }
+                    }
+                }
+                let needs_fallback = loop {
+                    (width, height) = super::sampling::extent(base, quarters);
+                    if width.max(height) <= limit.max(0) as u32 || quarters == super::sampling::BASE {
+                        unsafe { gles.RenderbufferStorageOES(target, internalformat, width as GLsizei, height as GLsizei); }
+                        if unsafe { gles.GetError() == gles11::NO_ERROR } { break false; }
+                    }
+                    if quarters == super::sampling::BASE { break true; }
+                    quarters -= 1;
+                };
+                log!("[DSrender] base={}x{} requested={} actual={} render={}x{} limit={}",
+                    base.0, base.1, requested * 25, quarters * 25, width, height, limit);
                 let alloc_ok = if needs_fallback {
                     // RGBA8 is optional in OpenGL ES 1.1 Common Profile (requires
                     // OES_rgb8_rgba8). Fall back to RGBA4 (0x8056) which is
@@ -645,6 +716,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     }
 
+    env.objc.borrow_mut::<EAGLContextHostObject>(this).render_quarters = quarters;
     // Optional MSAA target for the EAGL drawable. SDL's multisample attributes
     // only cover the default window framebuffer, while Dead Space renders into
     // this EAGL FBO. Build a real multisample FBO here and resolve it into the
@@ -653,8 +725,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     let requested_samples: GLsizei = std::env::var("TOUCHHLE_DS_MSAA")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(1)
-        .clamp(1, 16) as GLsizei;
+        .map(|v| super::sampling::msaa(v, 4))
+        .unwrap_or(1);
     if requested_samples > 1 {
         let drawable_fbo = env.objc.borrow::<EAGLContextHostObject>(this).drawable_fbo;
         let mut created = false;
@@ -680,7 +752,7 @@ pub const CLASSES: ClassExports = objc_classes! {
                     // GL_MAX_SAMPLES_EXT.
                     gles.GetIntegerv(0x8d57, &mut max_samples);
                     let effective_samples =
-                        requested_samples.min(max_samples.max(1) as GLsizei).max(1);
+                        super::sampling::msaa(requested_samples as u32, max_samples);
 
                     let mut color_rb: GLuint = 0;
                     let mut depth_rb: GLuint = 0;
@@ -837,6 +909,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     {
         use std::sync::atomic::Ordering;
         let n = crate::window::DS_FRAME_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(target_os = "android")]
+        {
+            crate::ds_android_menu::present(env);
+            crate::ds_android_iap::present(env, n);
+            super::ds_android_pad_bridge::present(env);
+        }
         crate::ds_startup_report::present(n);
         crate::window::ds_record_present_frame();
         crate::ds_execution_profile::present(n);
@@ -897,6 +975,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             env.current_thread,
         ) {
             unsafe {
+                #[cfg(target_os = "android")]
+                let _resolve = crate::ds_execution_profile::exact_host_scope("<GL-resolve>");
                 // READ_FRAMEBUFFER_APPLE / DRAW_FRAMEBUFFER_APPLE.
                 gles.BindFramebufferOES(0x8ca8, msaa_fbo);
                 gles.BindFramebufferOES(0x8ca9, resolve_fbo);
@@ -1214,6 +1294,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             log_once!("[present] fast path (drawable == fullscreen layer)");
         }
         unsafe {
+            #[cfg(target_os = "android")]
+            let _direct = crate::ds_execution_profile::exact_host_scope("<GL-present-direct>");
             present_renderbuffer(env, renderbuffer, this);
         }
     } else if !suppress_black_frame {
@@ -1250,6 +1332,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             .readback_fbo;
         // re-borrow
         let read_result = {
+            #[cfg(target_os = "android")]
+            let _read = crate::ds_execution_profile::exact_host_scope("<GL-readback>");
             let maybe_gles = super::sync_context(
                 &mut env.framework_state.opengles,
                 &mut env.objc,
@@ -1303,6 +1387,8 @@ pub const CLASSES: ClassExports = objc_classes! {
         // so the compositor's 60Hz throttle doesn't suppress this tick;
         // recomposite_if_necessary still updates its internal scheduler so
         // NSRunLoop-driven ticks remain rate-limited.
+        #[cfg(target_os = "android")]
+        let _compose = crate::ds_execution_profile::exact_host_scope("<GL-composition>");
         crate::frameworks::core_animation::recomposite_if_necessary(env, true);
     }
 
@@ -1536,12 +1622,19 @@ unsafe fn read_renderbuffer(
 unsafe fn present_renderbuffer_es2(
     gles: &mut dyn GLES,
     state: &mut TransferState,
+    present_state: &mut crate::gles::present::PresentState,
+    renderbuffer: GLuint,
     viewport: (u32, u32, u32, u32),
     rotation_matrix: crate::matrix::Matrix<2>,
     virtual_cursor_visible_at: Option<(f32, f32, bool)>,
 ) {
     use crate::gles::gles2_raw as gles2;
 
+    crate::gles::present::verify_es2_boundary(gles,"entry");
+    // Guest error flags were already consumed at the end of this host pass.
+    // Separate incoming errors before attributing uploads/uniform checks.
+    while gles.GetError()!=0 {}
+    state.fog_probe.tick(gles);
     // Save state we are about to clobber
     let mut old_program: GLint = 0;
     gles.GetIntegerv(gles2::CURRENT_PROGRAM, &mut old_program);
@@ -1551,6 +1644,7 @@ unsafe fn present_renderbuffer_es2(
     gles.GetIntegerv(gles2::ELEMENT_ARRAY_BUFFER_BINDING, &mut old_elem_buffer);
     let mut old_active_texture: GLint = 0;
     gles.GetIntegerv(gles2::ACTIVE_TEXTURE, &mut old_active_texture);
+    gles.ActiveTexture(gles2::TEXTURE0);
     let mut old_texture: GLint = 0;
     gles.GetIntegerv(gles2::TEXTURE_BINDING_2D, &mut old_texture);
     let mut old_framebuffer: GLint = 0;
@@ -1563,11 +1657,16 @@ unsafe fn present_renderbuffer_es2(
     let cull_was_on = gles.IsEnabled(gles2::CULL_FACE) != 0;
     let blend_was_on = gles.IsEnabled(gles2::BLEND) != 0;
     let scissor_was_on = gles.IsEnabled(gles2::SCISSOR_TEST) != 0;
+    let stencil_was_on = gles.IsEnabled(gles2::STENCIL_TEST) != 0;
+    let mut old_color_mask=[0u8;4];
+    gles.GetBooleanv(gles2::COLOR_WRITEMASK,old_color_mask.as_mut_ptr());
+    let mut old_renderbuffer=0;
+    gles.GetIntegerv(gles2::RENDERBUFFER_BINDING,&mut old_renderbuffer);
+    gles.BindRenderbuffer(gles2::RENDERBUFFER,renderbuffer);
 
+    crate::gles::present::verify_es2_boundary(gles,"state-saved");
     // Resolve renderbuffer → texture with a cached FBO + the ES 2.0 entry
     // points.
-    let mut renderbuffer: GLint = 0;
-    gles.GetIntegerv(gles2::RENDERBUFFER_BINDING, &mut renderbuffer);
     let (width, height) = {
         let mut w: GLint = 0;
         let mut h: GLint = 0;
@@ -1622,6 +1721,7 @@ unsafe fn present_renderbuffer_es2(
     gles.BindBuffer(gles2::ARRAY_BUFFER, present_objects.quad_vbo);
     gles.BindFramebuffer(gles2::FRAMEBUFFER, 0);
 
+    crate::gles::present::verify_es2_boundary(gles,"source-copied");
     // Configure the destination viewport (the window) and clear.
     gles.Viewport(
         viewport.0 as _,
@@ -1634,7 +1734,9 @@ unsafe fn present_renderbuffer_es2(
     gles.Disable(gles2::CULL_FACE);
     gles.Disable(gles2::BLEND);
     gles.Disable(gles2::SCISSOR_TEST);
-    gles.Clear(gles2::COLOR_BUFFER_BIT | gles2::DEPTH_BUFFER_BIT | gles2::STENCIL_BUFFER_BIT);
+    gles.Disable(gles2::STENCIL_TEST);
+    gles.ColorMask(1,1,1,1);
+    gles.Clear(gles2::COLOR_BUFFER_BIT);
 
     // Compile the present shader program once and cache it. If the shader
     // fails to compile/link (e.g. on a host with a buggy GLSL ES driver),
@@ -1676,22 +1778,23 @@ unsafe fn present_renderbuffer_es2(
         if scissor_was_on {
             gles.Enable(gles2::SCISSOR_TEST);
         }
+        gles.BindRenderbuffer(gles2::RENDERBUFFER,old_renderbuffer as u32);
+        gles.ColorMask(old_color_mask[0],old_color_mask[1],old_color_mask[2],old_color_mask[3]);
+        if stencil_was_on { gles.Enable(gles2::STENCIL_TEST); }
         return;
     };
 
     // The presenter only changes the two attributes it owns. Querying all 16
     // slots on every frame is unnecessary driver traffic.
-    let attribute_slots = [program.a_pos as GLuint, program.a_uv as GLuint];
-    let mut attrib_was_enabled = [0u8; 2];
-    for (slot, &attribute) in attrib_was_enabled.iter_mut().zip(attribute_slots.iter()) {
-        let mut v: GLint = 0;
-        gles.GetVertexAttribiv(attribute, gles2::VERTEX_ATTRIB_ARRAY_ENABLED, &mut v);
-        *slot = v as u8;
-    }
-
+    let saved_attributes=[
+        crate::gles::present_attrib::SavedAttrib::capture(gles,program.a_pos as u32),
+        crate::gles::present_attrib::SavedAttrib::capture(gles,program.a_uv as u32),
+    ];
     gles.UseProgram(program.program);
     gles.Uniform1i(program.u_tex, 0);
-    let m = crate::matrix::Matrix::<4>::from(&rotation_matrix);
+    let r = crate::matrix::Matrix::<4>::from(&rotation_matrix);
+    let m = crate::matrix::Matrix::<4>::translate_3d(-0.5,-0.5,0.0)
+        .multiply(&r).multiply(&crate::matrix::Matrix::<4>::translate_3d(0.5,0.5,0.0));
     let cols = m.columns();
     gles.UniformMatrix4fv(
         program.u_tex_mat,
@@ -1724,7 +1827,15 @@ unsafe fn present_renderbuffer_es2(
         16,
         8usize as *const _,
     );
-    gles.DrawArrays(gles2::TRIANGLES, 0, 6);
+    crate::gles::present::verify_es2_boundary(gles,"before-quality");
+    let source_size=(width.max(0) as u32,height.max(0) as u32);
+    let processed=crate::gles::present::draw_present_processed_quad(
+        gles,present_state,&m,source_size,viewport,Some((0,present_objects.texture)),false);
+    if !processed { gles.DrawArrays(gles2::TRIANGLES,0,6); }
+    #[cfg(target_os = "android")]
+    capture_game_viewport(gles, viewport);
+    crate::gles::present::maybe_capture_present_backbuffer(gles,viewport);
+
 
     // Optional: virtual cursor.
     if let Some((cx, cy, pressed)) = virtual_cursor_visible_at {
@@ -1747,14 +1858,7 @@ unsafe fn present_renderbuffer_es2(
         let _ = pressed;
     }
 
-    // Restore vertex attribute enabled state so the app's next draw works.
-    for (&attribute, &was) in attribute_slots.iter().zip(attrib_was_enabled.iter()) {
-        if was != 0 {
-            gles.EnableVertexAttribArray(attribute);
-        } else {
-            gles.DisableVertexAttribArray(attribute);
-        }
-    }
+    for value in saved_attributes { value.restore(gles); }
 
     // Restore state we touched
     gles.UseProgram(if old_program > 0 {
@@ -1791,6 +1895,10 @@ unsafe fn present_renderbuffer_es2(
     if scissor_was_on {
         gles.Enable(gles2::SCISSOR_TEST);
     }
+
+    gles.BindRenderbuffer(gles2::RENDERBUFFER,old_renderbuffer as u32);
+    gles.ColorMask(old_color_mask[0],old_color_mask[1],old_color_mask[2],old_color_mask[3]);
+    if stencil_was_on { gles.Enable(gles2::STENCIL_TEST); }
 
     // The renderbuffer present is performed by us (the emulator), not by the
     // guest app. On a real iPhone OS device the equivalent work happens
@@ -1893,6 +2001,7 @@ thread_local! {
 // namespace does not justify sharing helper attachment/storage history.
 #[derive(Default)]
 struct TransferState {
+    fog_probe: fog_probe::State,
     program: Option<PresentProgram>,
     objects: Option<PresentObjects>,
     source_renderbuffer: GLuint,
@@ -2247,7 +2356,7 @@ unsafe fn present_renderbuffer(env: &mut Environment, renderbuffer: GLuint, this
     // glEnableClientState / glVertexPointer. Use a small dedicated
     // shader-based presenter instead.
     if gles.is_es2() {
-        present_renderbuffer_es2(gles, &mut transfer, viewport, rotation_matrix, virtual_cursor_visible_at);
+        present_renderbuffer_es2(gles, &mut transfer, &mut present_state.borrow_mut(), renderbuffer, viewport, rotation_matrix, virtual_cursor_visible_at);
         std::mem::drop(gles_boxed);
         env.window.as_ref().unwrap().swap_window();
         return;
@@ -3105,6 +3214,8 @@ unsafe fn present_renderbuffer(env: &mut Environment, renderbuffer: GLuint, this
             Some((width as u32, height as u32)),
         );
     }
+    #[cfg(target_os = "android")]
+    capture_game_viewport(gles, viewport);
     crate::gles::ds_color_probe::capture(gles, "window", viewport.0 as i32, viewport.1 as i32, viewport.2 as i32, viewport.3 as i32);
     // DIAGNOSTIC: read the window back-buffer's centre pixel to check whether
     // the present quad actually produced visible content.

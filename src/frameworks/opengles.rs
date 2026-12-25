@@ -10,7 +10,11 @@
 //! topic.
 
 mod eagl;
+pub(crate) use eagl::shader_opening_fog_range;
 mod gles_guest;
+#[cfg(target_os = "android")]
+mod ds_android_pad_bridge;
+mod sampling;
 
 use touchHLE_gl_bindings::gles11::types::GLenum;
 
@@ -26,10 +30,21 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 
 #[derive(Default)]
 pub struct State {
+    #[cfg(target_os = "android")]
+    android_pad: ds_android_pad_bridge::State,
     pub(crate) ds_font_roles: crate::ds_font_roles::State,
     #[cfg(target_os = "android")]
     pub(crate) ds_chapter: crate::ds_chapter_overlay::State,
+    #[cfg(target_os = "android")]
+    pub(crate) ds_loading_mask: crate::ds_loading_mask::State,
+    #[cfg(target_os = "android")]
+    pub(crate) ds_native_dialogue: crate::ds_native_dialogue::State,
+    #[cfg(target_os = "android")]
+    pub(crate) ds_chapter_page: Option<crate::ds_chapter_paging::Page>,
     pub(crate) ds_game_clock: crate::ds_game_clock::State,
+    pub(crate) ds_shader_opening_fog: crate::ds_shader_opening_fog::State,
+    pub(crate) ds_shader_projection: crate::ds_shader_projection::State,
+    pub(crate) ds_full_frame: crate::ds_full_frame::State,
     #[cfg(target_os = "android")]
     pub(crate) ds_skin_math: crate::ds_skin_math::State,
     #[cfg(target_os = "android")]

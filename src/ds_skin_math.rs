@@ -14,6 +14,8 @@ use bounds::{overlap, span};
 #[path = "ds_skin_math_policy.rs"]
 mod policy;
 use policy::{Action, Mode};
+#[path = "ds_skin_vectors.rs"]
+mod strided;
 
 const ENTRIES: [u32; 2] = [0x0037_f814, 0x0037_fac8];
 const BKPT: u32 = 0xe120_0070;
@@ -24,6 +26,8 @@ const MAX_VERTICES: u32 = 32_768;
 #[derive(Default)]
 pub(crate) struct State {
     armed: bool,
+    output: Vec<u8>,
+    host_since_check: [u16; 2],
     mode: Mode,
     disabled: bool,
     force_every: u64,
@@ -66,7 +70,11 @@ fn fingerprint(env: &Environment, at: u32, len: usize) -> Option<u64> {
 pub(crate) fn prime(env: &mut Environment) {
     let requested = std::env::var("TOUCHHLE_DS_SKIN_MATH").ok();
     let mode = Mode::parse(requested.as_deref());
-    if !cfg!(target_arch = "aarch64") || mode == Mode::Off {
+    if !cfg!(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_os = "linux")
+    )) || mode == Mode::Off
+    {
         return;
     }
     let known = env.bundle.bundle_identifier() == "com.ea.deadspace.bv"
@@ -105,6 +113,9 @@ fn array(
     max_stride: usize,
 ) -> Result<Array, &'static str> {
     let obj = word(env, global).ok_or("array-global")?;
+    if obj < 0x1000 {
+        return Err("invalid-object");
+    }
     let actual =
         word(env, obj.checked_add(68).ok_or("object-overflow")?).ok_or("array-components")?;
     let base = word(env, obj.checked_add(76).ok_or("object-overflow")?).ok_or("array-base")?;
@@ -120,30 +131,11 @@ fn array(
         stride,
     })
 }
-struct Snapshot {
-    dest: u32,
-    count: u32,
-    positions: Vec<f32>,
-    weights: Vec<f32>,
-    indices: Vec<i8>,
-    matrices: Vec<f32>,
-}
-fn floats(
-    slice: &[u8],
-    stride: usize,
-    components: usize,
-    count: usize,
-) -> Result<Vec<f32>, &'static str> {
-    let mut result = Vec::with_capacity(count * components);
-    for i in 0..count {
-        for c in 0..components {
-            let at = i * stride + c * 4;
-            result.push(f32::from_le_bytes(slice[at..at + 4].try_into().unwrap()));
-        }
-    }
-    Ok(result)
-}
-fn capture(env: &Environment, args: [u32; 4]) -> Result<Snapshot, &'static str> {
+fn capture_strided(
+    env: &Environment,
+    args: [u32; 4],
+    normal: bool,
+) -> Result<(u32, strided::Checked<'_>), &'static str> {
     let [dest, first, count, _] = args;
     if count == 0 || count > MAX_VERTICES || first > 1_048_576 {
         return Err("vertex-range");
@@ -151,6 +143,11 @@ fn capture(env: &Environment, args: [u32; 4]) -> Result<Snapshot, &'static str> 
     let pos = array(env, 0x00ab_b844, 3, 12, 64)?;
     let idx = array(env, 0x00ab_b848, 4, 4, 16)?;
     let wgt = array(env, 0x00ab_b84c, 4, 16, 64)?;
+    // ProcessSkinNormal applies "first" using the component counts,
+    // then advances by byte strides. Accept padded inputs only at first=0.
+    if !policy::supports_layout(normal, first, [pos.stride, idx.stride, wgt.stride]) {
+        return Err("normal-first-with-padding");
+    }
     let range = |a: &Array, size: usize| -> Result<(u32, usize), &'static str> {
         let len = (count as usize - 1) * a.stride + size;
         span(a.at, u64::from(first) * a.stride as u64, len).map(|at| (at, len))
@@ -165,91 +162,34 @@ fn capture(env: &Environment, args: [u32; 4]) -> Result<Snapshot, &'static str> 
     if [pr, ir, wr].iter().any(|r| overlap(destination, *r)) {
         return Err("aliased-output");
     }
-    let positions = floats(
-        bytes(env, pr.0, pr.1).ok_or("positions-unreadable")?,
-        pos.stride,
-        3,
-        count as usize,
-    )?;
-    let weights = floats(
-        bytes(env, wr.0, wr.1).ok_or("weights-unreadable")?,
-        wgt.stride,
-        4,
-        count as usize,
-    )?;
-    let raw_indices = bytes(env, ir.0, ir.1).ok_or("indices-unreadable")?;
-    let mut indices = Vec::with_capacity(count as usize * 4);
-    let mut max_index = 0i8;
-    for i in 0..count as usize {
-        let mut active = true;
-        for b in 0..4 {
-            let w = weights[i * 4 + b];
-            if b != 0 && w.to_bits() & 0x7000_0000 == 0 {
-                active = false;
-            }
-            let index = raw_indices[i * idx.stride + b] as i8;
-            if active {
-                if index < 0 || !w.is_finite() {
-                    return Err("unsupported-weight-index");
-                }
-                max_index = max_index.max(index);
-            }
-            indices.push(index);
-        }
-    }
-    if positions.iter().any(|v| !v.is_finite()) {
-        return Err("nonfinite-position");
-    }
-    let holder = word(env, 0x00ab_b83c).ok_or("palette-holder")?;
-    let matrix_base =
-        word(env, holder.checked_add(8).ok_or("palette-overflow")?).ok_or("palette-data")?;
-    let mr = (
-        span(matrix_base, 0, (max_index as usize + 1) * 64)?,
-        (max_index as usize + 1) * 64,
-    );
-    if overlap(destination, mr) {
-        return Err("aliased-palette");
-    }
-    let matrices = floats(
-        bytes(env, mr.0, mr.1).ok_or("palette-unreadable")?,
-        64,
-        16,
-        max_index as usize + 1,
-    )?;
-    if matrices.iter().any(|v| !v.is_finite()) {
-        return Err("nonfinite-palette");
-    }
-    bytes(env, destination.0, destination.1).ok_or("destination-unreadable")?;
-    Ok(Snapshot {
-        dest: destination.0,
+    let positions = bytes(env, pr.0, pr.1).ok_or("positions-unreadable")?;
+    let weights = bytes(env, wr.0, wr.1).ok_or("weights-unreadable")?;
+    let indices = bytes(env, ir.0, ir.1).ok_or("indices-unreadable")?;
+    let input = strided::check(
         count,
-        positions,
-        weights,
-        indices,
-        matrices,
-    })
+        (positions, pos.stride),
+        (weights, wgt.stride),
+        (indices, idx.stride),
+        |matrices| {
+            let holder = word(env, 0x00ab_b83c).ok_or("palette-holder")?;
+            if holder < 0x1000 {
+                return Err("invalid-palette");
+            }
+            let matrix_base = word(env, holder.checked_add(8).ok_or("palette-overflow")?)
+                .ok_or("palette-data")?;
+            let mr = (span(matrix_base, 0, matrices * 64)?, matrices * 64);
+            if overlap(destination, mr) {
+                return Err("aliased-palette");
+            }
+            bytes(env, mr.0, mr.1).ok_or("palette-unreadable")
+        },
+    )?;
+    bytes(env, destination.0, destination.1).ok_or("destination-unreadable")?;
+    Ok((destination.0, input))
 }
 
 fn native_original(env: &mut Environment, entry: u32) {
     crate::ds_native_call::original_after_push(env, entry, PUSH);
-}
-fn calculate(snapshot: &Snapshot, kind: usize) -> (Vec<u8>, u32, u128) {
-    let mut output = vec![0.0f32; snapshot.count as usize * 3];
-    let start = Instant::now();
-    let flags = unsafe {
-        touchHLE_dynarmic_wrapper::touchHLE_skin_math(
-            output.as_mut_ptr(),
-            snapshot.positions.as_ptr(),
-            snapshot.weights.as_ptr(),
-            snapshot.indices.as_ptr(),
-            snapshot.matrices.as_ptr(),
-            snapshot.count,
-            (kind == 0) as u32,
-        )
-    };
-    let kernel_ns = start.elapsed().as_nanos();
-    let bytes = output.into_iter().flat_map(f32::to_le_bytes).collect();
-    (bytes, flags, kernel_ns)
 }
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     if !env.framework_state.opengles.ds_skin_math.armed {
@@ -258,71 +198,77 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let Some(kind) = ENTRIES.iter().position(|at| *at == env.cpu.regs()[Cpu::PC]) else {
         return false;
     };
+    if env.cpu.cpsr() & (Cpu::CPSR_THUMB | (1 << 9)) != 0 {
+        return false;
+    }
     let handler_start = Instant::now();
     let args = <[u32; 4]>::try_from(&env.cpu.regs()[..4]).unwrap();
     let before_fp = env.cpu.fpscr();
     let start = Instant::now();
-    let snapshot = capture(env, args);
-    let capture_ns = start.elapsed().as_nanos();
-    let state = &env.framework_state.opengles.ds_skin_math;
+
+    let state = &mut env.framework_state.opengles.ds_skin_math;
     let forced = state.force_every != 0 && state.calls[kind] % state.force_every == 0;
     let action = policy::choose(
         state.mode,
         state.disabled,
         state.compared[kind],
+        state.host_since_check[kind],
         state.calls[kind],
-        snapshot.is_ok(),
+        true,
         state.force_every,
     );
-    let kernel = if action != Action::Native {
-        snapshot.as_ref().ok().map(|s| calculate(s, kind))
+    // Reentrant original calls see their own scratch. No guest reference
+    // survives the calculation, including on unsupported inputs.
+    let mut output = std::mem::take(&mut state.output);
+    let mut kernel_ns = 0;
+    let mut capture_ns = 0;
+    let candidate = if action == Action::Native {
+        Err("native-policy")
     } else {
-        None
+        let captured = capture_strided(env, args, kind == 0);
+        capture_ns = start.elapsed().as_nanos();
+        captured.and_then(|(dest, input)| {
+            let begin = Instant::now();
+            let result = strided::calculate_vectors(&input, &mut output, kind == 0);
+            kernel_ns = begin.elapsed().as_nanos();
+            result.map(|flags| (dest, flags))
+        })
     };
     let mut original_ns = 0;
-    let kernel_ns = kernel.as_ref().map_or(0, |k| k.2);
     let mut equal = None;
     let mut accelerated = false;
-    if action == Action::Host {
-        let s = snapshot.as_ref().unwrap();
-        let (candidate, flags, _) = kernel.as_ref().unwrap();
-        if let Some(dest) = env
+    if let (Action::Host, Ok((dest, flags))) = (action, candidate) {
+        if let Some(dst) = env
             .mem
-            .get_bytes_fallible_mut(ConstVoidPtr::from_bits(s.dest), candidate.len() as u32)
+            .get_bytes_fallible_mut(ConstVoidPtr::from_bits(dest), output.len() as u32)
         {
-            if dest.len() == candidate.len() {
-                dest.copy_from_slice(candidate);
+            if dst.len() == output.len() {
+                dst.copy_from_slice(&output);
                 accelerated = true;
             }
         }
         if accelerated {
-            env.cpu.set_fpscr(before_fp | (*flags & FP_FLAGS));
-            let return_to = env.cpu.regs()[Cpu::LR];
-            env.cpu.branch(GuestFunction::from_addr_with_thumb_bit(return_to));
+            env.cpu.set_fpscr(before_fp | (flags & FP_FLAGS));
+            let lr = env.cpu.regs()[Cpu::LR];
+            env.cpu.branch(GuestFunction::from_addr_with_thumb_bit(lr));
         }
     }
     if !accelerated {
         let start = Instant::now();
         native_original(env, ENTRIES[kind]);
         original_ns = start.elapsed().as_nanos();
-        if action == Action::Compare {
-            let s = snapshot.as_ref().unwrap();
-            let (candidate, flags, _) = kernel.as_ref().unwrap();
-            let actual = bytes(env, s.dest, candidate.len())
-                .expect("Original skin output became unreadable");
+        if let (Action::Compare, Ok((dest, flags))) = (action, candidate) {
             let after_fp = env.cpu.fpscr();
-            equal = Some(
-                actual == candidate.as_slice()
-                    && (after_fp & FP_FLAGS) == ((before_fp | *flags) & FP_FLAGS),
-            );
-            if equal == Some(false)
-                && env.framework_state.opengles.ds_skin_math.mismatches[kind] < 4
-            {
-                echo!("[DSskin] SHADOW MISMATCH kind={} first={} count={} byte={:?} fp_before={:#x} original={:#x} kernel={:#x}; host disabled, native output retained",kind,args[1],args[2],actual.iter().zip(candidate).position(|(a,b)|a!=b),before_fp,after_fp,flags);
+            let matched = bytes(env, dest, output.len()) == Some(output.as_slice())
+                && after_fp == (before_fp | (flags & FP_FLAGS));
+            equal = Some(matched);
+            if !matched {
+                echo!("[DSskin] SHADOW MISMATCH kind={} first={} count={} fp_before={:#x} original={:#x} kernel={:#x}; host disabled, native output retained",kind,args[1],args[2],before_fp,after_fp,flags);
             }
         }
     }
     let state = &mut env.framework_state.opengles.ds_skin_math;
+    state.output = output;
     state.calls[kind] += 1;
     state.vertices[kind] += u64::from(args[2]);
     state.original_ns[kind] += original_ns;
@@ -331,6 +277,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     state.handler_ns[kind] += handler_start.elapsed().as_nanos();
     if accelerated {
         state.accelerated[kind] += 1;
+        state.host_since_check[kind] += 1;
     } else {
         state.native_calls[kind] += 1;
     }
@@ -338,19 +285,22 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         state.forced_fallback[kind] += 1;
     }
     match equal {
-        Some(true) => state.compared[kind] += 1,
+        Some(true) => {
+            state.compared[kind] += 1;
+            state.host_since_check[kind] = 0;
+        }
         Some(false) => {
             state.mismatches[kind] += 1;
             state.disabled = true;
         }
         None => {
-            if snapshot.is_err() {
+            if action != Action::Native && (candidate.is_err() || !accelerated) {
                 state.unsupported[kind] += 1;
             }
         }
     }
     if state.calls[kind] <= 4 {
-        echo!("[DSskin] sample mode={:?} kind={} first={} count={} eligibility={:?} action={:?} equal={:?} native_ns={} kernel_ns={}",state.mode,kind,args[1],args[2],snapshot.as_ref().err(),action,equal,original_ns,kernel_ns);
+        echo!("[DSskin] sample mode={:?} kind={} first={} count={} eligibility={:?} action={:?} equal={:?} native_ns={} kernel_ns={}",state.mode,kind,args[1],args[2],candidate.err(),action,equal,original_ns,kernel_ns);
     }
     let now = Instant::now();
     if state

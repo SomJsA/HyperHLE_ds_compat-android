@@ -6,6 +6,8 @@
  * Parts of this file are derived from SDL 2's Android project template, which
  * has a different license. Please see vendor/SDL/LICENSE.txt for details.
  */
+import java.nio.file.Files
+import java.security.MessageDigest
 import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
 
 apply plugin: 'com.android.application'
@@ -18,8 +20,121 @@ def touchHleAndroidAbi = project.findProperty('touchHleAndroidAbi') ?: 'arm64-v8
 def touchHleTargetSdk = (project.findProperty('touchHleTargetSdk') ?: '24').toString().toInteger()
 def touchHleFastPresent = (project.findProperty('touchHleFastPresent') ?: 'false').toBoolean()
 def touchHleScaleHack = (project.findProperty('touchHleScaleHack') ?: '2').toString().toInteger()
+def touchHleBundledTextures = (project.findProperty('touchHleBundledTextures') ?: 'false').toBoolean()
+def touchHleTextureScale = (project.findProperty('touchHleTextureScale') ?: '0').toString().toInteger()
+// One source tree produces three distribution variants. FULL carries the game
+// and the verified 4x texture pack; DATA carries only the game; UPDATEONLY is
+// the shell and reuses resources already present on the device.
+def touchHlePackageVariant = (project.findProperty('touchHlePackageVariant')
+        ?: (touchHleBundledTextures ? 'FULL' : 'DATA')).toString().toUpperCase(Locale.ROOT)
+if (!(touchHlePackageVariant in ['FULL', 'DATA', 'UPDATEONLY'])) {
+    throw new GradleException("Invalid touchHlePackageVariant=${touchHlePackageVariant}; expected FULL, DATA or UPDATEONLY")
+}
+if (touchHlePackageVariant == 'FULL' && !touchHleBundledTextures) {
+    throw new GradleException('FULL requires -PtouchHleBundledTextures=true')
+}
+if (touchHlePackageVariant != 'FULL' && touchHleBundledTextures) {
+    throw new GradleException(touchHlePackageVariant + ' must not bundle 4x textures')
+}
+def touchHleBundledGame = touchHlePackageVariant != 'UPDATEONLY'
+def touchHleResourceContract = file('src/main/contract-assets/resource-contract.tsv')
+if (!touchHleResourceContract.isFile()) {
+    throw new GradleException('Missing src/main/contract-assets/resource-contract.tsv')
+}
+def touchHleResourceContractSha256 = MessageDigest.getInstance('SHA-256').digest(touchHleResourceContract.bytes)
+        .collect { String.format('%02x', it & 0xff) }.join()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
+def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261219-r8.5.4-xinput-ultra').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '20').toString().toInteger()
+if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
+    throw new GradleException('Invalid Android version code')
+}
+if (touchHleReleaseTag && !(touchHleReleaseTag ==~ /[A-Za-z0-9.-]{1,40}/)) {
+    throw new GradleException('Invalid release tag')
+}
 def prebuiltNativeDir = project.findProperty('touchHlePrebuiltNativeDir')
+def touchHlePreparedAssetsDir = project.findProperty('touchHlePreparedAssets')
+        ? file(project.property('touchHlePreparedAssets'))
+        : file('src/main/assets')
+// The repository keeps several large runtime directories as placeholders so a
+// checkout stays small. Never let an assemble task silently package those
+// placeholders. Missing dylibs produce a native panic on the first IPA load,
+// which is later presented to the user as the generic "touchHLE crashed!" box.
+if (gradle.startParameter.taskNames.any { it.toLowerCase().contains('assemble') }) {
+    def requiredRuntimeAssets = [
+            'touchHLE_dylibs/libsqlite3.dylib',
+            'touchHLE_dylibs/libz.1.2.3.dylib',
+            'touchHLE_fonts/NotoSansSC-Regular.otf',
+            'touchHLE_fonts/NotoSansJP-Regular.otf',
+            'touchHLE_default_options.txt'
+    ]
+    def missingRuntimeAssets = requiredRuntimeAssets.findAll {
+        !new File(touchHlePreparedAssetsDir, it).isFile()
+    }
+    def bundledDir = new File(touchHlePreparedAssetsDir, 'touchHLE_bundled')
+    def stagedBundledAssets = bundledDir.isDirectory()
+            ? bundledDir.listFiles().findAll { it.name.endsWith('.r7-stage') || it.name.endsWith('.stage') || it.name.endsWith('.tmp') }
+            : []
+    if (!missingRuntimeAssets.isEmpty() || !stagedBundledAssets.isEmpty()) {
+        throw new GradleException(
+                "Android runtime assets are not materialized or contain staging files. " +
+                "Missing=${missingRuntimeAssets}; staging=${stagedBundledAssets*.name}. " +
+                "Run tools/materialize-android-assets.ps1 or provide -PtouchHlePreparedAssets."
+        )
+    }
+    def contract = [gameSha256: null, gameSize: -1L, textures: [:]]
+    touchHleResourceContract.readLines('UTF-8').each { raw ->
+        def line = raw.trim()
+        if (line.isEmpty() || line.startsWith('#')) return
+        if (line.startsWith('game.sha256=')) contract.gameSha256 = line.substring('game.sha256='.length())
+        else if (line.startsWith('game.size=')) contract.gameSize = line.substring('game.size='.length()).toLong()
+        else if (line.startsWith('texture ')) {
+            def parts = line.split(' ')
+            contract.textures[parts[3]] = [sha256: parts[1], size: parts[2].toLong()]
+        }
+    }
+    if (!(contract.gameSha256 ==~ /[0-9a-f]{64}/) || contract.gameSize <= 0 || contract.textures.size() != 35) {
+        throw new GradleException('Invalid canonical resource contract')
+    }
+    def sha256File = { File candidate ->
+        def digest = MessageDigest.getInstance('SHA-256')
+        candidate.withInputStream { stream ->
+            byte[] buffer = new byte[1024 * 1024]
+            int count
+            while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+        }
+        return digest.digest().collect { String.format('%02x', it & 0xff) }.join()
+    }
+    def bundledGameDir = new File(touchHlePreparedAssetsDir, 'touchHLE_bundled')
+    def texturesDir = new File(touchHlePreparedAssetsDir, 'touchHLE_textures')
+    if (touchHleBundledGame) {
+        def ipa = new File(bundledGameDir, 'DeadSpace.ipa')
+        def id = new File(bundledGameDir, 'bundle.id')
+        if (!ipa.isFile() || !id.isFile() || id.text.trim() != contract.gameSha256
+                || ipa.length() != contract.gameSize || sha256File(ipa) != contract.gameSha256) {
+            throw new GradleException("Bundled game does not match the canonical resource contract for ${touchHlePackageVariant}")
+        }
+    } else if (bundledGameDir.exists() && bundledGameDir.listFiles().findAll { it.isFile() }.size() > 0) {
+        throw new GradleException('UPDATEONLY must not package the bundled game IPA or bundle.id')
+    }
+    def presentTextures = texturesDir.isDirectory()
+            ? texturesDir.listFiles().findAll { it.isFile() }.collectEntries { [(it.name): it] } : [:]
+    if (touchHleBundledTextures) {
+        if (presentTextures.keySet() != contract.textures.keySet()) {
+            throw new GradleException("FULL texture set differs from the canonical contract: " +
+                    "missing=${contract.textures.keySet() - presentTextures.keySet()} " +
+                    "unexpected=${presentTextures.keySet() - contract.textures.keySet()}")
+        }
+        contract.textures.each { name, expected ->
+            def candidate = presentTextures[name]
+            if (candidate.length() != expected.size || sha256File(candidate) != expected.sha256) {
+                throw new GradleException("FULL texture differs from the canonical contract: ${name}")
+            }
+        }
+    } else if (!presentTextures.isEmpty()) {
+        throw new GradleException("${touchHlePackageVariant} must not package assets/touchHLE_textures")
+    }
+}
 def explicitApplicationIdSuffix =
         (project.findProperty('touchHleApplicationIdSuffix') ?: '').toString()
 if (explicitApplicationIdSuffix && !explicitApplicationIdSuffix.startsWith('.')) {
@@ -60,7 +175,7 @@ static def join(String prefix, String separator, String branding) {
 }
 
 android {
-    ndkVersion "25.2.9519653"
+    ndkVersion "29.0.14206865"
     compileSdkVersion 35
     androidResources {
         // The IPA is already an archive. Recompressing 500+ MB adds build and
@@ -85,17 +200,30 @@ android {
         // default remains empty so release/normal debug artifacts are unchanged.
         def resolvedApplicationIdSuffix = brandingSuffix + explicitApplicationIdSuffix
         applicationIdSuffix(resolvedApplicationIdSuffix.isEmpty() ? null : resolvedApplicationIdSuffix)
-        def displayName = touchHleSaveLab ? '死亡空间 · 存档实验室' : explicitApplicationIdSuffix == '.translationlab' ? '死亡空间·校订测试' : explicitApplicationIdSuffix == '.chaptertest' ? '死亡空间·章节测试' : '死亡空间 Legacy · somjs'
+        def displayName = touchHleSaveLab ? 'DeadSpaceMobile-Restored · Save Lab' : explicitApplicationIdSuffix == '.translationlab' ? 'DeadSpaceMobile-Restored · Translation Test' : explicitApplicationIdSuffix == '.chaptertest' ? 'DeadSpaceMobile-Restored · Chapter Test' : 'DeadSpaceMobile-Restored'
         resValue 'string', 'app_name', displayName
         buildConfigField 'String', 'APP_NAME', '"' + displayName + '"'
         buildConfigField 'boolean', 'SAVE_LAB', touchHleSaveLab.toString()
         buildConfigField 'boolean', 'FAST_PRESENT', touchHleFastPresent.toString()
         buildConfigField 'int', 'SCALE_HACK', touchHleScaleHack.toString()
+        buildConfigField 'boolean', 'BUNDLED_TEXTURES', touchHleBundledTextures.toString()
+        buildConfigField 'boolean', 'BUNDLED_GAME_RESOURCES', touchHleBundledGame.toString()
+        buildConfigField 'String', 'PACKAGE_VARIANT', '"' + touchHlePackageVariant + '"'
+        buildConfigField 'String', 'RESOURCE_CONTRACT_SHA256', '"' + touchHleResourceContractSha256 + '"'
+        buildConfigField 'String', 'RELEASE_TAG', '"' + touchHleReleaseTag + '"'
+        buildConfigField 'int', 'BUNDLED_TEXTURE_SCALE', touchHleTextureScale.toString()
         manifestPlaceholders = [
                 icon: join('@drawable/icon', '_', branding.toLowerCase())
         ]
         buildConfigField 'int', 'APP_ICON', join('R.drawable.icon', '_', branding.toLowerCase())
-        versionName join(getTouchHLEVersionName(), ' ', branding)
+        versionCode touchHleVersionCode
+        // Android Settings and the launcher footer share VERSION_NAME.
+        // RELEASE_TAG keeps the full GitHub tag for update checks.
+        def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*(?:[.]float)?)(?:-(xinput-pro|xinput-ultra|iap))?$/)
+        versionName = releaseVersion.matches()
+                ? 'R' + releaseVersion.group(1) + ('iap'.equalsIgnoreCase(releaseVersion.group(2)) ? ' IAP'
+                : ('xinput-ultra'.equalsIgnoreCase(releaseVersion.group(2)) ? ' XInput Ultra' : ''))
+                : join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')
 
         minSdkVersion 21 // first version with AArch64
         // Keep the runtime contract as old as practical. compileSdk stays at
@@ -112,11 +240,21 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+    signingConfigs {
+        // Preserve the existing R7 certificate so installed builds can update.
+        // Only release packaging opts into all three signature schemes.
+        compatibleRelease {
+            initWith signingConfigs.debug
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.compatibleRelease
             minifyEnabled false
-            debuggable true // allow use of ADB to manage files, etc
+            debuggable false
         }
         debug {
             minifyEnabled false
@@ -140,6 +278,8 @@ android {
             if (project.findProperty('touchHlePreparedAssets')) {
                 assets.setSrcDirs([project.property('touchHlePreparedAssets')])
             }
+            assets.srcDir('graphics')
+            assets.srcDir('src/main/contract-assets')
             if (project.findProperty('touchHleSdlJavaDir')) {
                 java.srcDir(project.property('touchHleSdlJavaDir'))
             }
@@ -158,12 +298,24 @@ if (prebuiltNativeDir) {
     }
 }
 
+// The plug-in and Cargo must use the same output directory.
+def nativeTarget = file(System.getenv('CARGO_TARGET_DIR') ?: '../target').canonicalFile
+def cargoModule = rootProject.file('..').canonicalFile
+def nativeTriple = touchHleAndroidAbi == 'arm64-v8a' ? 'aarch64-linux-android' : 'x86_64-linux-android'
+def compiledNative = new File(nativeTarget, nativeTriple + '/release/libtouchHLE.so')
+
 cargoNdk {
+    targetDirectory = cargoModule.toPath().relativize(nativeTarget.toPath()).toString()
     // Make sure this matches the android abiFilters above.
     targets = [touchHleCargoTarget]
     module = ".."
     librariesNames = ["libtouchHLE.so", "libSDL2.so", "libc++_shared.so"]
-    extraCargoEnv = ["ANDROID_NDK": android.ndkDirectory, "ANDROID_NDK_HOME": android.ndkDirectory]
+    extraCargoEnv = [
+            "CARGO_TARGET_DIR": nativeTarget.path,
+            "ANDROID_NDK": android.ndkDirectory,
+            "ANDROID_NDK_HOME": android.ndkDirectory,
+            "TOUCHHLE_ANDROID_VERSION_NAME": android.defaultConfig.versionName
+    ]
     if (DefaultNativePlatform.host().operatingSystem.isWindows()) {
         def binPath = android.ndkDirectory.toPath().resolve("toolchains/llvm/prebuilt/windows-x86_64/bin")
         def clangPath = binPath.resolve("clang.exe")
@@ -193,4 +345,20 @@ cargoNdk {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+}
+
+if (!prebuiltNativeDir) {
+    tasks.configureEach { task ->
+        if (task.name == 'mergeReleaseJniLibFolders') {
+            task.dependsOn('buildCargoNdkRelease')
+            task.inputs.file(compiledNative)
+            task.doFirst {
+                def copied = file('src/main/jniLibs/' + touchHleAndroidAbi + '/libtouchHLE.so')
+                if (!compiledNative.isFile() || !copied.isFile() ||
+                        Files.mismatch(compiledNative.toPath(), copied.toPath()) != -1) {
+                    throw new GradleException("JNI library differs from the current build: " + compiledNative)
+                }
+            }
+        }
+    }
 }

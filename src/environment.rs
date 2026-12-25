@@ -10,6 +10,7 @@
 
 pub mod app_picker;
 mod ds_carrie_patch;
+pub(crate) mod ds_stall;
 mod mutex;
 mod nullable_box;
 
@@ -386,7 +387,10 @@ impl Environment {
         // Default model picked for each class when the user hasn't chosen one.
         // iPhone 3GS (iPhone2,1) is the historical touchHLE phone default
         // (320x480, GLES2-capable); iPad 2 (iPad2,1) is the tablet default.
-        let default_phone = DeviceFamily::iPhone3GS;
+        let default_phone = if launched_bundle_id == "com.ea.deadspace.bv"
+            && std::env::var("TOUCHHLE_DS_NATIVE_EFFECTS").as_deref() != Ok("0") {
+            DeviceFamily::iPhone4s
+        } else { DeviceFamily::iPhone3GS };
         let default_ipad = DeviceFamily::iPad2;
 
         let device_family = if let Some(dfo) = device_family_override {
@@ -423,6 +427,15 @@ impl Environment {
             default_phone
         };
         log!("{:?} device family is chosen.", device_family);
+        if launched_bundle_id=="com.ea.deadspace.bv" {
+            if std::env::var_os("TOUCHHLE_DS_ES2_FOG_FIX").is_none() {
+                unsafe { std::env::set_var("TOUCHHLE_DS_ES2_FOG_FIX", "1"); }
+            }
+            let machine=device_family.machine_name();
+            let high=machine.starts_with("iPhone4,") || machine.starts_with("iPhone5,");
+            log!("[DSnative-effects] selected_model={} native_high_tier={}",machine,high);
+        }
+
         options.device_family = Some(device_family);
 
         let window = if options.headless {
@@ -450,7 +463,7 @@ impl Environment {
                 None
             };
             let window_title = if bundle.bundle_identifier() == "com.ea.deadspace.bv" {
-                "DeadSpace IOS移植".to_string()
+                "DeadSpaceMobile-Restored".to_string()
             } else {
                 format!(
                     "{} (touchHLE {}{}{})",
@@ -464,6 +477,11 @@ impl Environment {
                     super::VERSION
                 )
             };
+            // R7 automatic full-frame: validate the switch, the exact bundle and
+            // the measured drawable, then publish the guest frame before the
+            // window exists so `screen_size()`/`viewport()` and `UIScreen.bounds`
+            // agree from the first frame. Falls back to the original 3:2 frame.
+            crate::ds_full_frame::prepare(&bundle, &mut options);
             Some(Box::new(window::Window::new(
                 &window_title,
                 icon.ok(),
@@ -1505,6 +1523,15 @@ impl Environment {
     pub fn run(mut self) {
         crate::ds_font_roles::prime(&mut self);
         crate::ds_game_clock::prime(&mut self);
+        crate::ds_shader_opening_fog::prime(&mut self);
+        crate::ds_shader_projection::prime(&mut self);
+        crate::ds_full_frame::prime(&mut self);
+        #[cfg(target_os = "android")]
+        crate::ds_loading_mask::prime(&mut self);
+        #[cfg(target_os = "android")]
+        crate::ds_native_dialogue::prime(&mut self);
+        #[cfg(target_os = "android")]
+        crate::fs::ds_chapter_layout::prime(&mut self);
         #[cfg(target_os = "android")]
         crate::ds_skin_math::prime(&mut self);
         #[cfg(target_os = "android")]
@@ -1763,6 +1790,11 @@ impl Environment {
                 || crate::ds_native_math_profile::handle_breakpoint(self)
                 || crate::ds_skin_math::handle_breakpoint(self)
                 || crate::ds_game_clock::handle_breakpoint(self)
+                || crate::ds_shader_projection::handle_breakpoint(self)
+                || crate::ds_full_frame::handle_breakpoint(self)
+                || crate::ds_loading_mask::handle_breakpoint(self)
+                || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self))
         {
             return;
@@ -2407,7 +2439,7 @@ impl Environment {
                                 host_sem.value
                             );
                             host_sem.value -= 1;
-                            host_sem.waiting.remove(&self.current_thread);
+                            host_sem.waiting.remove(&thread_id);
                             self.threads[thread_id].blocked_by = ThreadBlock::NotBlocked;
                             return thread_id;
                         }

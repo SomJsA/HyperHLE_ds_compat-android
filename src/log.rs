@@ -5,8 +5,52 @@
  */
 //! Logging and terminal output macros.
 
-use std::fs::File;
+use std::fs::{self, File};
+use std::io;
+use std::path::Path;
 use std::sync::LazyLock;
+
+/// Keep the current run plus the nineteen most recent completed runs.
+/// Rotation happens before the first write of a new process.
+pub const MAX_LOG_HISTORY: usize = 20;
+
+fn rotate_log_history(base: &Path) -> io::Result<()> {
+    let current = base.join("touchHLE_log.txt");
+    if !current.is_file() || fs::metadata(&current)?.len() == 0 {
+        return Ok(());
+    }
+
+    let oldest = base.join(format!("touchHLE_log.{}.txt", MAX_LOG_HISTORY));
+    if oldest.exists() {
+        fs::remove_file(&oldest)?;
+    }
+    for index in (1..MAX_LOG_HISTORY).rev() {
+        let source = base.join(format!("touchHLE_log.{}.txt", index));
+        if !source.exists() {
+            continue;
+        }
+        let destination = base.join(format!("touchHLE_log.{}.txt", index + 1));
+        if destination.exists() {
+            fs::remove_file(&destination)?;
+        }
+        fs::rename(source, destination)?;
+    }
+    fs::rename(current, base.join("touchHLE_log.1.txt"))
+}
+
+fn open_log_file(base: &Path) -> File {
+    if let Err(error) = rotate_log_history(base) {
+        // Keep starting the runtime if an old history file is not writable.
+        // Appending preserves the current run instead of truncating evidence.
+        eprintln!("touchHLE: could not rotate log history: {error}");
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(base.join("touchHLE_log.txt"))
+            .unwrap();
+    }
+    File::create(base.join("touchHLE_log.txt")).unwrap()
+}
 
 /// Get a handle to the log file. This is only for use by logging macros!
 ///
@@ -14,11 +58,50 @@ use std::sync::LazyLock;
 /// is not convenient for users who aren't accustomed to command-line tools or
 /// who don't have access to ADB, so we also write to a log file.
 pub fn get_log_file() -> &'static File {
-    static LOG_FILE: LazyLock<File> = LazyLock::new(|| {
-        File::create(crate::paths::user_data_base_path().join("touchHLE_log.txt")).unwrap()
-    });
+    static LOG_FILE: LazyLock<File> =
+        LazyLock::new(|| open_log_file(&crate::paths::user_data_base_path()));
 
     &LOG_FILE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotates_current_and_keeps_only_twenty_runs() {
+        let base = std::env::temp_dir().join(format!(
+            "touchhle-log-rotation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("touchHLE_log.txt"), b"current").unwrap();
+        for index in 1..=MAX_LOG_HISTORY {
+            fs::write(
+                base.join(format!("touchHLE_log.{index}.txt")),
+                format!("history-{index}").as_bytes(),
+            )
+            .unwrap();
+        }
+
+        rotate_log_history(&base).unwrap();
+
+        assert!(!base.join("touchHLE_log.txt").exists());
+        assert_eq!(
+            fs::read_to_string(base.join("touchHLE_log.1.txt")).unwrap(),
+            "current"
+        );
+        assert_eq!(
+            fs::read_to_string(base.join("touchHLE_log.20.txt")).unwrap(),
+            "history-19"
+        );
+        assert!(!base.join("touchHLE_log.21.txt").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
 }
 
 /// Log verbosity from `TOUCHHLE_DS_LOG_LEVEL`: `quiet`(0) / `normal`(1) /

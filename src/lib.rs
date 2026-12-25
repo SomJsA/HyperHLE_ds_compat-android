@@ -37,10 +37,28 @@ mod ds_texture_mips;
 mod ds_hd_mip_policy;
 mod ds_hd_pixel_pack;
 mod ds_control_inbox;
+#[cfg(target_os = "android")]
+mod ds_android_pad;
+#[cfg(target_os = "android")]
+mod ds_android_nav;
+#[cfg(target_os = "android")]
+mod ds_android_menu;
+#[cfg(target_os = "android")]
+mod ds_android_iap;
 mod ds_texture_upload_sync;
 #[cfg(target_os = "android")]
 mod ds_chapter_overlay;
+#[cfg(target_os = "android")]
+mod ds_loading_mask;
+#[cfg(target_os = "android")]
+mod ds_native_dialogue;
+#[cfg(target_os = "android")]
+mod ds_chapter_paging;
 mod ds_game_clock;
+mod ds_display_frame;
+mod ds_full_frame;
+mod ds_shader_opening_fog;
+mod ds_shader_projection;
 mod ds_font_roles;
 #[cfg(target_os = "android")]
 mod ds_skin_math;
@@ -72,6 +90,23 @@ mod options;
 mod paths;
 mod stack;
 mod window;
+
+#[cfg(target_os = "android")]
+mod ds_mobile_frame_dump;
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_touchhle_android_MainActivity_nativeFrameBurst(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    trigger: u8,
+) -> i32 {
+    if trigger != 0 {
+        ds_mobile_frame_dump::request()
+    } else {
+        ds_mobile_frame_dump::remaining()
+    }
+}
 
 /// JNI bridge used by the Android real-present FPS overlay.
 #[cfg(target_os = "android")]
@@ -349,6 +384,9 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
     };
 
     let app_id = bundle.bundle_identifier();
+    if app_id.starts_with("com.ea.deadspace.") {
+        gles::maintain_pvrtc_disk_cache();
+    }
 
     // Android cannot rely on the desktop wrapper's environment. Apply the
     // validated Dead Space defaults here while leaving every value overridable
@@ -392,8 +430,6 @@ pub fn main<T: Iterator<Item = String>>(mut args: T) -> Result<(), String> {
                 ),
                 ("TOUCHHLE_DS_TEX_UPLOAD_FINISH", "1"),
                 ("TOUCHHLE_DS_SCREEN_SCALE", "2"),
-                ("TOUCHHLE_DS_CG_GLYPH_SCALE", "0.68"),
-                ("TOUCHHLE_DS_CG_GLYPH_DY", "0"),
                 ("TOUCHHLE_DS_ALPHA_AS_WHITE", "0"),
             ] {
                 if std::env::var_os(name).is_none() {

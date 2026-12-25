@@ -18,10 +18,26 @@ const MENU_STATE: u32 = 0x001b_8648;
 const MENU_DRAW: u32 = 0x001b_d604;
 const WORLD_DRAW: u32 = 0x0008_1968;
 
+// Mirror the existing validated layer owner for the Java counter. Reading it
+// never runs guest code on the UI thread and also works with HD captions off.
+#[cfg(target_os = "android")]
+static FRONTEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_org_touchhle_android_MainActivity_nativeFrontendVisible(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> u8 {
+    FRONTEND.load(std::sync::atomic::Ordering::Relaxed) as u8
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     checked: bool,
     armed: bool,
+    #[cfg(target_os = "android")]
+    pad_menu: bool,
     keys: HashMap<(u32, Role), u32>,
     calls: u64,
     class_calls: [u64; 2],
@@ -39,6 +55,8 @@ impl State {
         let story = next == Role::Story;
         if self.scene_story != story {
             self.scene_story = story;
+            #[cfg(target_os = "android")]
+            FRONTEND.store(!story, std::sync::atomic::Ordering::Relaxed);
             self.scene_changes += 1;
             if self.trace && self.scene_changes <= 64 {
                 echo!("[DSfont-scene] role={next:?} changes={}", self.scene_changes);
@@ -57,6 +75,8 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         if self.armed {
+            #[cfg(target_os = "android")]
+            FRONTEND.store(false, std::sync::atomic::Ordering::Relaxed);
             echo!("[DSfont-key] end calls={} cg_calls={} ui_calls={} role_calls={} keys={} fallback={}", self.calls, self.class_calls[0], self.class_calls[1], self.role_calls, self.keys.len(), self.fallback);
         }
     }
@@ -103,12 +123,16 @@ pub(crate) fn prime(env: &mut Environment) {
         echo!("[DSfont-key] unsupported native cache; native role fonts withheld");
         return;
     }
+    #[cfg(target_os = "android")]
+    { env.framework_state.opengles.ds_font_roles.pad_menu = crate::ds_android_menu::install(env); }
     for address in [GET_ID, CG_GET_ID, MENU_STATE, MENU_DRAW, WORLD_DRAW] {
         env.mem.write(MutPtr::<u32>::from_bits(address), 0xe120_0070);
         env.cpu.invalidate_cache_range(address, 4);
     }
     let state = &mut env.framework_state.opengles.ds_font_roles;
     state.armed = true;
+    #[cfg(target_os = "android")]
+    FRONTEND.store(true, std::sync::atomic::Ordering::Relaxed);
     state.trace = std::env::var("TOUCHHLE_DS_FONT_ROLE_TRACE").as_deref() == Ok("1");
     echo!("[DSfont-key] verified CGFont/UIFont role cache armed; native allocator retained");
 }
@@ -122,6 +146,16 @@ fn return_id(cpu: &mut Cpu, id: u32) {
 pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     let pc = env.cpu.regs()[Cpu::PC];
     if !env.framework_state.opengles.ds_font_roles.armed { return false; }
+    #[cfg(target_os = "android")]
+    if env.framework_state.opengles.ds_font_roles.pad_menu {
+        if crate::ds_android_menu::difficulty_break(env, pc) { return true; }
+        if crate::ds_android_menu::special_break(env, pc) {
+            replay_scene_push(&mut env.cpu, &mut env.mem);
+            return true;
+        }
+        if pc == MENU_DRAW { crate::ds_android_menu::observe(env, false); }
+        if pc == WORLD_DRAW { crate::ds_android_menu::observe_world(env); }
+    }
     if handle_scene(env, pc) { return true; }
     if ![GET_ID, CG_GET_ID].contains(&pc) { return false; }
     let object = env.cpu.regs()[0];

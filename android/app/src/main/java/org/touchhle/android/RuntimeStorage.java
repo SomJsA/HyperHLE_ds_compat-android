@@ -111,7 +111,7 @@ final class RuntimeStorage {
             atomicWrite(marker,m.toString().getBytes(StandardCharsets.UTF_8));
             File note=child(root,"配置和存档说明.txt");
             if(note.createNewFile()) try(FileOutputStream out=new FileOutputStream(note)) {
-                out.write(("DeadSpace Legacy 资料布局 v1\n\n原生进度：touchHLE_sandbox/"+GAME+"\nAndroid配置：config/android\nPC配置：config/pc\n诊断：diagnostics\n\n三槽ZIP是双端交换原生存档和公共依赖的格式，平台启动器配置分别保存。未知布局拒绝写入；切换位置不会搬移、合并或覆盖已有进度。\nAndroid默认位置是应用专属Documents，可通过系统文件选择器的本应用入口访问。卸载前请导出存档；此目录并非公共Documents授权目录。\nsomjs宿主包与旧宿主包资料独立，旧进度请通过三槽ZIP导入。\n").getBytes(StandardCharsets.UTF_8));out.getFD().sync();
+                out.write(("死亡空间移动版（IOS端高清移植） 资料布局 v1\n\n原生进度：touchHLE_sandbox/"+GAME+"\nAndroid配置：config/android\nPC配置：config/pc\n诊断：diagnostics\n\n三槽ZIP是双端交换原生存档和公共依赖的格式，平台启动器配置分别保存。未知布局拒绝写入；切换位置不会搬移、合并或覆盖已有进度。\nAndroid默认位置是应用专属Documents，可通过系统文件选择器的本应用入口访问。卸载前请导出存档；此目录并非公共Documents授权目录。\nsomjs宿主包与旧宿主包资料独立，旧进度请通过三槽ZIP导入。\n").getBytes(StandardCharsets.UTF_8));out.getFD().sync();
             }
         }
     }
@@ -134,16 +134,20 @@ final class RuntimeStorage {
         return d;
     }
     private static boolean portablePreference(String key) {
-        return !MODE.equals(key) && !ROOT.equals(key) && !key.startsWith("hardware_") && !key.startsWith("benchmark_");
+        return !MODE.equals(key) && !ROOT.equals(key) && !LauncherLanguage.LEGACY_KEY.equals(key)
+                && !LauncherLanguage.KEY.equals(key) && !HdTextLanguage.KEY.equals(key) && !LaunchReview.REVIEWED.equals(key)
+                && !GamepadBindings.KEY.equals(key) && !key.startsWith("hardware_") && !key.startsWith("benchmark_");
     }
     private static char preferenceType(String key) {
         if ("quality_preset".equals(key)||SaveNodeMonitor.KEY_SESSION.equals(key))return 's';
-        for(String name:new String[]{"scale_hack","fps_cap","present_fsr","present_sharpen","shadow_boost"})if(name.equals(key))return 'i';
-        for(String name:new String[]{"show_fps","debug_logs","dump_frames","pc_compat","viewport_stretch","fast_present","skip_readback","gpu_present_copy","aa_mode","fsr3_ahb_probe","fsr3_frame_generation","fsr3_real_depth","fsr3_gpu_depth","fsr3_async","fsr3_direct_output","fsr3_force_unsupported","overlay_enabled",SaveNodeMonitor.KEY_ENABLED,SaveNodeMonitor.KEY_IMAGES})if(name.equals(key))return 'b';
+        for(String name:new String[]{"resolution_mode","custom_scale","scale_hack","fps_cap","msaa_samples","present_fsr","present_sharpen","shadow_boost"})if(name.equals(key))return 'i';
+        for(String name:new String[]{"show_fps","debug_logs","dump_frames","pc_compat","fullframe","custom_fullframe","custom_stretch","viewport_stretch","fast_present","skip_readback","gpu_present_copy","aa_mode","fsr3_ahb_probe","fsr3_frame_generation","fsr3_real_depth","fsr3_gpu_depth","fsr3_async","fsr3_direct_output","fsr3_force_unsupported","overlay_enabled",LaunchReview.LIGHTING,SaveNodeMonitor.KEY_ENABLED,SaveNodeMonitor.KEY_IMAGES})if(name.equals(key))return 'b';
         return 0;
     }
     private static boolean integerInRange(String key,int value) {
-        if("scale_hack".equals(key))return value>=1&&value<=3;
+        if("resolution_mode".equals(key))return value>=0&&value<=2;
+        if("scale_hack".equals(key)||"custom_scale".equals(key))return value>=1&&value<=8;
+        if("msaa_samples".equals(key))return value==1||value==2||value==4||value==8;
         if("fps_cap".equals(key))return value>=0&&value<=1000;
         if("present_fsr".equals(key))return value>=0&&value<=2;
         if("present_sharpen".equals(key))return value>=0&&value<=20;
@@ -167,6 +171,11 @@ final class RuntimeStorage {
         File root=requireCompatible(c);JSONObject d=readConfiguration(root);
         if(d==null)d=new JSONObject();JSONObject values=d.optJSONObject("values");if(values==null)values=new JSONObject();
         try {
+            // UI language belongs to this app, independent of a selected save
+            // location. An old exported graphics config must not override it.
+            values.remove(LauncherLanguage.LEGACY_KEY);
+            values.remove(LauncherLanguage.KEY);
+            values.remove(HdTextLanguage.KEY);
             for(Map.Entry<String,?> entry:prefs(c).getAll().entrySet())
                 if(portablePreference(entry.getKey()) && (entry.getValue() instanceof Boolean || entry.getValue() instanceof Number || entry.getValue() instanceof String))values.put(entry.getKey(),entry.getValue());
             d.put("schema",1).put("game",GAME).put("values",values);
@@ -174,6 +183,7 @@ final class RuntimeStorage {
         File file=configurationFile(root);if(!file.getParentFile().isDirectory()&&!file.getParentFile().mkdirs())throw new IOException("无法保存Android配置。");
         atomicWrite(file,d.toString().getBytes(StandardCharsets.UTF_8));
     }
+
     private static void atomicWrite(File file,byte[] bytes) throws IOException {
         AtomicFile atomic=new AtomicFile(file);FileOutputStream out=null;
         try{out=atomic.startWrite();out.write(bytes);atomic.finishWrite(out);}

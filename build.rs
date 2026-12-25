@@ -98,18 +98,42 @@ pub fn main() {
         let sysroot_libs_path =
             PathBuf::from(std::env::var_os("CARGO_NDK_SYSROOT_LIBS_PATH").unwrap());
         let lib_path = sysroot_libs_path.join("libc++_shared.so");
-        std::fs::copy(
-            lib_path,
-            // cargo-ndk as invoked by cargo-ndk-android-gradle actually
-            // copies from the target directory, using this hacky path
-            // concatenation approach. :(
-            package_root
-                .join("target")
-                .join(std::env::var("TARGET").unwrap())
-                .join(std::env::var("PROFILE").unwrap())
-                .join("libc++_shared.so"),
-        )
-        .unwrap();
+        // cargo-ndk as invoked by cargo-ndk-android-gradle actually
+        // copies from the target directory, using this hacky path
+        // concatenation approach. On a worktree whose target directory is
+        // a junction, the source and destination can resolve to the same
+        // file. Windows rejects copying a file onto itself with
+        // ERROR_ACCESS_DENIED, so leave an already identical destination in
+        // place and only copy when the paths differ.
+        let target_root = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| package_root.join("target"));
+        let package_lib_path = target_root
+            .join(std::env::var("TARGET").unwrap())
+            .join(std::env::var("PROFILE").unwrap())
+            .join("libc++_shared.so");
+        if let Some(parent) = package_lib_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let same_file = std::fs::canonicalize(&lib_path).ok()
+            == std::fs::canonicalize(&package_lib_path).ok();
+        if !same_file && !package_lib_path.exists() {
+            std::fs::copy(lib_path, package_lib_path).unwrap();
+        }
+    }
+
+    // Only the checked opt-in skinning hooks reference this leaf kernel.
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if os == "android" {
+        let vectors = Path::new("src/ds_skin_vectors.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .file(vectors)
+            .flag("-ffp-contract=off")
+            .flag("-fno-fast-math")
+            .flag("-frounding-math")
+            .compile("ds_skin_vectors");
+        rerun_if_changed(vectors);
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
