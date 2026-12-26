@@ -197,16 +197,18 @@ pub use touchHLE_version::*;
 /// The Java constructor requests a size, but the VM decides what it grants.
 #[cfg(target_os = "android")]
 fn android_sdl_stack_bytes() -> Option<usize> {
-    let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+    use ::libc as host_libc;
+
+    let mut attr = std::mem::MaybeUninit::<host_libc::pthread_attr_t>::uninit();
     let mut bytes = 0;
     // SAFETY: only this running thread is queried. A successful getattr initializes
     // attr, which is destroyed exactly once even if the size query fails.
     unsafe {
-        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
+        if host_libc::pthread_getattr_np(host_libc::pthread_self(), attr.as_mut_ptr()) != 0 {
             return None;
         }
-        let status = libc::pthread_attr_getstacksize(attr.as_ptr(), &mut bytes);
-        libc::pthread_attr_destroy(attr.as_mut_ptr());
+        let status = host_libc::pthread_attr_getstacksize(attr.as_ptr(), &mut bytes);
+        host_libc::pthread_attr_destroy(attr.as_mut_ptr());
         (status == 0).then_some(bytes)
     }
 }
