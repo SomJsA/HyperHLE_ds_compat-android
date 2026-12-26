@@ -193,25 +193,9 @@ use environment::{Environment, MutexId, MutexType, ThreadId, PTHREAD_MUTEX_DEFAU
 use std::path::PathBuf;
 
 pub use touchHLE_version::*;
-/// Query the thread that runs the emulator, not the Android UI thread.
-/// The Java constructor requests a size, but the VM decides what it grants.
-#[cfg(target_os = "android")]
-fn android_sdl_stack_bytes() -> Option<usize> {
-    use ::libc as host_libc;
 
-    let mut attr = std::mem::MaybeUninit::<host_libc::pthread_attr_t>::uninit();
-    let mut bytes = 0;
-    // SAFETY: only this running thread is queried. A successful getattr initializes
-    // attr, which is destroyed exactly once even if the size query fails.
-    unsafe {
-        if host_libc::pthread_getattr_np(host_libc::pthread_self(), attr.as_mut_ptr()) != 0 {
-            return None;
-        }
-        let status = host_libc::pthread_attr_getstacksize(attr.as_ptr(), &mut bytes);
-        host_libc::pthread_attr_destroy(attr.as_mut_ptr());
-        (status == 0).then_some(bytes)
-    }
-}
+#[cfg(target_os = "android")]
+mod android_game_stack;
 
 /// This is the true entry point on Android (SDLActivity calls it after
 /// initialization). On other platforms the true entry point is in src/bin.rs.
@@ -223,7 +207,8 @@ pub extern "C" fn SDL_main(
 ) -> std::ffi::c_int {
     android_crash::install();
     echo!("[Android] installed native crash signal handlers");
-    if let Some(bytes) = android_sdl_stack_bytes() {
+    let entry_bytes = android_game_stack::current_bytes();
+    if let Some(bytes) = entry_bytes {
         echo!("[Android] SDLThread native stack bytes={bytes}");
     }
     // Rust's default panic handler prints to stderr, but on Android that just
@@ -270,6 +255,23 @@ pub extern "C" fn SDL_main(
     }
     echo!("[Android] SDL_main argc={argc}, arguments={args:?}");
 
+    match android_game_stack::run(entry_bytes, move || android_game_entry(args)) {
+        Ok(code) => code,
+        Err(error) => {
+            echo!("[Android] game thread could not run: {error}");
+            1
+        }
+    }
+}
+
+// Keep the larger gameplay frame off the JNI stack before dispatch.
+#[cfg(target_os = "android")]
+#[inline(never)]
+fn android_game_entry(args: Vec<String>) -> std::ffi::c_int {
+    match android_game_stack::current_bytes() {
+        Some(bytes) => echo!("[Android] game native stack bytes={bytes}"),
+        None => echo!("[Android] game native stack unavailable"),
+    }
     match main(args.into_iter()) {
         Ok(_) => echo!("touchHLE finished"),
         Err(e) => echo!("touchHLE errored: {e:?}"),
