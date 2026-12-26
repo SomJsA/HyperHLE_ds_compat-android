@@ -45,7 +45,7 @@ def touchHleResourceContractSha256 = MessageDigest.getInstance('SHA-256').digest
         .collect { String.format('%02x', it & 0xff) }.join()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
 def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261226-r8.8.9').toString()
-def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '40').toString().toInteger()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '41').toString().toInteger()
 if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
     throw new GradleException('Invalid Android version code')
 }
@@ -174,6 +174,33 @@ static def join(String prefix, String separator, String branding) {
     }
 }
 
+def sdlSources = file(project.findProperty('touchHleSdlJavaDir')
+        ?: '../../vendor/SDL/android-project/app/src/main/java')
+def generatedSdl = layout.buildDirectory.dir('generated/source/sdl')
+def prepareSdlJava = tasks.register('prepareSdlJava', Sync) {
+    // Keep the upstream submodule clean. Android's default Java thread stack can
+    // overflow during nested guest/Objective-C calls while loading a level.
+    def activity = 'org/libsdl/app/SDLActivity.java'
+    def original = 'mSDLThread = new Thread(new SDLMain(), "SDLThread");'
+    def guarded = 'mSDLThread = new Thread(null, new SDLMain(), "SDLThread", 16L * 1024L * 1024L);'
+    from(sdlSources) { include '**/*.java' }
+    into(generatedSdl)
+    inputs.file(new File(sdlSources, activity))
+    inputs.property('sdlThreadConstructor', guarded)
+    filteringCharset = 'UTF-8'
+    filesMatching(activity) {
+        filter { String line -> line.trim() == original ? line.replace(original, guarded) : line }
+    }
+    doLast {
+        // Fail on an upstream launcher change instead of silently losing the stack request.
+        def source = new File(generatedSdl.get().asFile, activity).getText('UTF-8')
+        if (source.count(guarded) != 1 || source.contains(original)) {
+            throw new GradleException('Unexpected SDLActivity thread creation. Check the 16 MiB stack guard.')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(prepareSdlJava) }
+
 android {
     ndkVersion "29.0.14206865"
     compileSdkVersion 35
@@ -280,9 +307,7 @@ android {
             }
             assets.srcDir('graphics')
             assets.srcDir('src/main/contract-assets')
-            if (project.findProperty('touchHleSdlJavaDir')) {
-                java.srcDir(project.property('touchHleSdlJavaDir'))
-            }
+            java.srcDir(generatedSdl)
             if (prebuiltNativeDir) {
                 jniLibs.setSrcDirs([prebuiltNativeDir])
             }

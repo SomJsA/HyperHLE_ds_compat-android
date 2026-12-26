@@ -193,6 +193,24 @@ use environment::{Environment, MutexId, MutexType, ThreadId, PTHREAD_MUTEX_DEFAU
 use std::path::PathBuf;
 
 pub use touchHLE_version::*;
+/// Query the thread that runs the emulator, not the Android UI thread.
+/// The Java constructor requests a size, but the VM decides what it grants.
+#[cfg(target_os = "android")]
+fn android_sdl_stack_bytes() -> Option<usize> {
+    let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+    let mut bytes = 0;
+    // SAFETY: only this running thread is queried. A successful getattr initializes
+    // attr, which is destroyed exactly once even if the size query fails.
+    unsafe {
+        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let status = libc::pthread_attr_getstacksize(attr.as_ptr(), &mut bytes);
+        libc::pthread_attr_destroy(attr.as_mut_ptr());
+        (status == 0).then_some(bytes)
+    }
+}
+
 /// This is the true entry point on Android (SDLActivity calls it after
 /// initialization). On other platforms the true entry point is in src/bin.rs.
 #[cfg(target_os = "android")]
@@ -203,6 +221,9 @@ pub extern "C" fn SDL_main(
 ) -> std::ffi::c_int {
     android_crash::install();
     echo!("[Android] installed native crash signal handlers");
+    if let Some(bytes) = android_sdl_stack_bytes() {
+        echo!("[Android] SDLThread native stack bytes={bytes}");
+    }
     // Rust's default panic handler prints to stderr, but on Android that just
     // gets discarded, so we set a custom hook to make debugging easier.
     std::panic::set_hook(Box::new(|info| {
