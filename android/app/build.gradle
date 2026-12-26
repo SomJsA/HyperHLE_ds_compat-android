@@ -44,8 +44,8 @@ if (!touchHleResourceContract.isFile()) {
 def touchHleResourceContractSha256 = MessageDigest.getInstance('SHA-256').digest(touchHleResourceContract.bytes)
         .collect { String.format('%02x', it & 0xff) }.join()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
-def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261219-r8.5.4-xinput-ultra').toString()
-def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '20').toString().toInteger()
+def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261226-r8.8.9').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '40').toString().toInteger()
 if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
     throw new GradleException('Invalid Android version code')
 }

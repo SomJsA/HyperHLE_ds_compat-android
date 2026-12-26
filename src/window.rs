@@ -60,6 +60,7 @@ use crate::image::Image;
 use crate::matrix::Matrix;
 use crate::options::Options;
 use crate::Environment;
+pub(crate) mod pad_feedback;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::surface::Surface;
@@ -1190,6 +1191,7 @@ pub struct Window {
     device_orientation: DeviceOrientation,
     controller_ctx: sdl2::GameControllerSubsystem,
     controllers: Vec<sdl2::controller::GameController>,
+    pad_feedback: pad_feedback::Feedback,
     dpad_state: DpadState,
     stick_active: bool,
     #[cfg(target_os = "android")]
@@ -1665,6 +1667,7 @@ impl Window {
             device_orientation,
             controller_ctx,
             controllers: Vec::new(),
+            pad_feedback: pad_feedback::Feedback::new(),
             dpad_state: DpadState {
                 left: false,
                 right: false,
@@ -2243,6 +2246,7 @@ impl Window {
             } else {
                 break;
             };
+            self.pad_feedback.observe(&event, &mut self.controllers);
 
             match &mut event {
                 E::KeyDown { keycode, .. } | E::KeyUp { keycode, .. } => {

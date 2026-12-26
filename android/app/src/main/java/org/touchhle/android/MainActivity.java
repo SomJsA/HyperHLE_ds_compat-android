@@ -96,6 +96,7 @@ public class MainActivity extends SDLActivity {
         pendingGamepadPauseKey = KeyEvent.KEYCODE_UNKNOWN;
     }
     private boolean activityResumed;
+    private ControllerVibration padVibration;
     private GameRefreshRate gameRefreshRate;
 
     private int gameFrameLimit() {
@@ -135,6 +136,9 @@ public class MainActivity extends SDLActivity {
         }
         pauseGamepadButton = GamepadBindings.parse(
                 getIntent().getStringExtra(GamepadBindings.KEY))[7];
+        if (getIntent().getBooleanExtra(GamepadBindings.VIBRATION, false)) {
+            padVibration = new ControllerVibration();
+        }
         super.onCreate(savedInstanceState);
         lockCurrentLandscapeSide();
         int cap = gameFrameLimit();
@@ -179,6 +183,7 @@ public class MainActivity extends SDLActivity {
         super.onResume();
         if (orientationListener != null) orientationListener.enable();
         activityResumed=true;
+        if (padVibration != null) padVibration.resume(this);
         updateRefreshHint();
         if (chapterOverlay != null) { chapterOverlay.setRunning(!manualPause); }
         if (manualPause) {
@@ -194,6 +199,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (padVibration != null) padVibration.suspend();
         DeadSpaceControllerManager.releaseTriggers();
         activityResumed=false;
         updateRefreshHint();
@@ -210,6 +216,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (padVibration != null) padVibration.suspend();
         if (gameRefreshRate != null) {
             gameRefreshRate.close();
             gameRefreshRate = null;
@@ -442,8 +449,39 @@ public class MainActivity extends SDLActivity {
         confirmReturnToLauncher();
     }
 
+    private void notePadForVibration(int deviceId) {
+        if (!activityResumed || manualPause || !hasWindowFocus() || menuFocus == null) return;
+        if (padVibration.select(deviceId)) {
+            // Drop any pulse queued for the previous device and wake the
+            // existing foreground menu timer. No dedicated polling thread.
+            nativeTakePadPulse();
+            menuFocus.removeCallbacks(menuFocus);
+            menuFocus.post(menuFocus);
+        }
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        if (padVibration != null && event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)
+                && event.getActionMasked() == android.view.MotionEvent.ACTION_MOVE
+                && (Math.abs(event.getX()) >= 0.25f || Math.abs(event.getY()) >= 0.25f
+                || Math.abs(event.getAxisValue(android.view.MotionEvent.AXIS_Z)) >= 0.25f
+                || Math.abs(event.getAxisValue(android.view.MotionEvent.AXIS_RZ)) >= 0.25f
+                || event.getAxisValue(android.view.MotionEvent.AXIS_LTRIGGER) > 0.25f
+                || event.getAxisValue(android.view.MotionEvent.AXIS_RTRIGGER) > 0.25f
+                || event.getAxisValue(android.view.MotionEvent.AXIS_GAS) > 0.25f
+                || event.getAxisValue(android.view.MotionEvent.AXIS_BRAKE) > 0.25f)) {
+            notePadForVibration(event.getDeviceId());
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (padVibration != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && GamepadInput.isGamepad(event)) {
+            notePadForVibration(event.getDeviceId());
+        }
         int button = GamepadInput.button(event);
         if (handlePauseDialogGamepad(event, button)) return true;
         if (DeadSpaceControllerManager.handleDpadKey(event)) return true;
@@ -678,6 +716,7 @@ public class MainActivity extends SDLActivity {
         if (!manualPause) {
             nativePrepareCaptionMenu();
             manualPause = true;
+            if (padVibration != null) padVibration.clear();
             updateRefreshHint();
             if (chapterOverlay != null) { chapterOverlay.setRunning(false); }
             pauseNativeThread();
@@ -874,6 +913,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
+        if (!hasFocus && padVibration != null) padVibration.clear();
         if (!hasFocus) DeadSpaceControllerManager.releaseTriggers();
         super.onWindowFocusChanged(hasFocus);
         updateRefreshHint();
@@ -1139,6 +1179,7 @@ public class MainActivity extends SDLActivity {
         int[] sticks=GamepadBindings.options(getIntent().getStringExtra(GamepadBindings.STICKS),
                 GamepadBindings.parse(getIntent().getStringExtra(GamepadBindings.KEY)));
         setEnv("TOUCHHLE_DS_ANDROID_STICKS",GamepadBindings.encode(sticks));
+        setEnv("TOUCHHLE_DS_PAD_RUMBLE", getIntent().getBooleanExtra(GamepadBindings.VIBRATION, false) ? "1" : "0");
         setEnv("TOUCHHLE_DS_ANDROID_MANUAL_SPRINT", getIntent().getBooleanExtra(GamepadBindings.MANUAL_SPRINT, false) ? "1" : "0");
         android.util.Log.i("DSandroidPad","LT="+(sticks[0]==0?"hold":"toggle")
                 +" firing="+(sticks[1]==1?"toggle":"split")+" gain="+sticks[2]+" deadzones="+sticks[3]+"/"+sticks[6]);
@@ -1648,6 +1689,7 @@ public class MainActivity extends SDLActivity {
     private static native boolean nativeFrontendVisible();
     private static native void nativeRequestGamepadPause();
     private static native long nativeMenuFocus();
+    private static native int nativeTakePadPulse();
     private MenuFocus menuFocus;
     // Normalized guest button bounds only. Never run the guest on the UI thread.
     private final class MenuFocus extends android.view.View implements Runnable {
@@ -1674,7 +1716,10 @@ public class MainActivity extends SDLActivity {
             if(!isAttachedToWindow()||getWindowVisibility()!=VISIBLE)return;
             long next=nativeMenuFocus();
             if(next!=rect){rect=next;invalidate();}
-            postDelayed(this,rect==0?120:32);
+            boolean activePad = padVibration != null && padVibration.ready() && activityResumed
+                    && !manualPause && MainActivity.this.hasWindowFocus();
+            if (activePad) padVibration.pulse(nativeTakePadPulse());
+            postDelayed(this,activePad ? 24 : rect == 0 ? 120 : 32);
         }
         @Override protected void onDraw(android.graphics.Canvas canvas){
             if(rect==0)return;

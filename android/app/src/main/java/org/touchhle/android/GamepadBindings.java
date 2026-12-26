@@ -17,6 +17,7 @@ final class GamepadBindings {
     };
 
     static final String STICKS = "gamepad_sticks_v2";
+    static final String VIBRATION = "gamepad_vibration";
     static final String MANUAL_SPRINT = "gamepad_manual_sprint";
     // Keep these seven integer ranges in sync with ds_android_gamepad::Settings.
     static int[] options(String text,int[] mapping) {

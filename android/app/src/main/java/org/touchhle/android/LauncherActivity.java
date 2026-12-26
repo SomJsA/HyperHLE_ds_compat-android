@@ -1720,6 +1720,10 @@ private LinearLayout pageColumn(){
         hint.setPadding(0,dp(8),0,0);
         rows.addView(hint);
         addSection(rows,en?"Sticks":"摇杆");
+        CheckBox vibration = addToggle(rows, en ? "Controller vibration" : "手柄振动",
+                en ? "Short pulses when firing or taking damage. Requires a compatible controller."
+                        : "开火或受伤时短暂振动。仅对支持振动的手柄生效。",
+                prefs.getBoolean(GamepadBindings.VIBRATION, false));
         CheckBox manualSprint = addToggle(rows, en ? "Click L3 to toggle sprint" : "按下 L3 切换冲刺",
                 en ? "While enabled, L3 controls forward sprinting and replaces its assigned action."
                         : "开启后，L3 控制向前冲刺，并接管原来的 L3 按键动作。",
@@ -1773,18 +1777,21 @@ private LinearLayout pageColumn(){
         cancel.setOnClickListener(v->{
             System.arraycopy(GamepadBindings.parse(prefs.getString(GamepadBindings.KEY,null)),0,mapping,0,mapping.length);
             System.arraycopy(GamepadBindings.options(prefs.getString(GamepadBindings.STICKS,null),mapping),0,values,0,values.length);
+            vibration.setChecked(prefs.getBoolean(GamepadBindings.VIBRATION, false));
             manualSprint.setChecked(prefs.getBoolean(GamepadBindings.MANUAL_SPRINT, false));
             applyValues.run();
         });
         reset.setOnClickListener(v->{
             System.arraycopy(GamepadBindings.defaults(),0,mapping,0,mapping.length);
             System.arraycopy(GamepadBindings.options(null,mapping),0,values,0,values.length);
+            vibration.setChecked(false);
             manualSprint.setChecked(false);
             applyValues.run();
         });
         save.setOnClickListener(v->{
             if(prefs.edit().putString(GamepadBindings.KEY, GamepadBindings.serialize(mapping))
                     .putString(GamepadBindings.STICKS,GamepadBindings.encode(values))
+                    .putBoolean(GamepadBindings.VIBRATION, vibration.isChecked())
                     .putBoolean(GamepadBindings.MANUAL_SPRINT, manualSprint.isChecked()).commit()) Toast.makeText(this,en?"Saved for the next game launch.":"已保存，下次启动游戏生效。",Toast.LENGTH_SHORT).show();
             else Toast.makeText(this,en?"Could not save gamepad settings.":"手柄设置保存失败。",Toast.LENGTH_LONG).show();
         });
@@ -2471,6 +2478,7 @@ private LinearLayout pageColumn(){
         intent.putExtra("safe_black_gray", safeBlackGray);
         intent.putExtra(GamepadBindings.KEY, prefs.getString(GamepadBindings.KEY, ""));
         intent.putExtra(GamepadBindings.STICKS,prefs.getString(GamepadBindings.STICKS,null));
+        intent.putExtra(GamepadBindings.VIBRATION, prefs.getBoolean(GamepadBindings.VIBRATION, false));
         intent.putExtra(GamepadBindings.MANUAL_SPRINT, prefs.getBoolean(GamepadBindings.MANUAL_SPRINT, false));
         intent.putExtra("tilt_pulse", tiltPulseEnabled);
         intent.putExtra("tilt_threshold_mg", tiltPulseThresholdMilliG);
