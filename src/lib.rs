@@ -34,6 +34,7 @@ mod debug;
 mod ds_savestate;
 mod ds_texid;
 mod ds_texture_mips;
+mod ds_rig_textures;
 mod ds_hd_mip_policy;
 mod ds_hd_pixel_pack;
 mod ds_control_inbox;
@@ -52,6 +53,8 @@ mod ds_chapter_overlay;
 mod ds_loading_mask;
 #[cfg(target_os = "android")]
 mod ds_native_dialogue;
+#[cfg(target_os = "android")]
+mod ds_wardrobe;
 #[cfg(target_os = "android")]
 mod ds_chapter_paging;
 mod ds_game_clock;

@@ -179,7 +179,7 @@ pub(crate) fn observe(env: &mut Environment) {
             policy::adjusted_cue(&state.cues, segment, left as i32))
     } else { None };
     let uses_timeline = !state.cues.is_empty();
-    let desired = READY.load(Ordering::Acquire);
+    let desired = !crate::ds_native_dialogue::classic_requested() && READY.load(Ordering::Acquire);
     let patched = suppress(env, desired);
     let state = &env.framework_state.opengles.ds_subtitle;
     let (display_segment, index) = if uses_timeline {
@@ -229,9 +229,53 @@ pub extern "system" fn Java_org_touchhle_android_SubtitleOverlay_nativeSetReady(
     ready: u8,
 ) {
     READY.store(ready != 0, Ordering::Release);
+    crate::ds_native_dialogue::set_host_ready(ready != 0);
     if ready == 0 {
+        CLASSIC.lock().unwrap_or_else(|e| e.into_inner()).clear();
         SNAPSHOT.store(0, Ordering::Release);
     }
+}
+
+// The guest draw and present happen on the game thread. Canvas is on the
+// main thread, so never access guest memory (or guest thread-local rows) there.
+// Every present replaces the previous snapshot, including an empty frame.
+static CLASSIC: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn publish_classic() {
+    if !crate::ds_native_dialogue::classic_requested() {
+        return;
+    }
+    let mut out = CLASSIC.lock().unwrap_or_else(|e| e.into_inner());
+    out.clear();
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(caption) = crate::ds_native_dialogue::caption_for_present() {
+        out.push((caption.opacity * 255.0).round() as u16);
+        for (i, line) in caption.lines.iter().enumerate() {
+            if i != 0 {
+                out.push(b'\n' as u16);
+            }
+            out.extend(line.encode_utf16());
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_touchhle_android_SubtitleOverlay_nativeClassic(
+    env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    extern "C" {
+        fn ds_classic_string(env: *mut std::ffi::c_void, data: *const u16, size: i32)
+            -> *mut std::ffi::c_void;
+    }
+    let rows = CLASSIC.lock().unwrap_or_else(|e| e.into_inner());
+    if rows.len() < 2 {
+        return std::ptr::null_mut();
+    }
+    // JNIEnv belongs to this calling UI thread. NewString copies the slice.
+    unsafe { ds_classic_string(env, rows.as_ptr(), rows.len() as i32) }
 }
 
 /// Timing is accepted only for the exact captured subtitle serial.

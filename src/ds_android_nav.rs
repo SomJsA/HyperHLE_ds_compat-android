@@ -168,6 +168,14 @@ pub fn initial(list: &[Button], prior: &str) -> Option<usize> {
         })
         .or_else(|| list.iter().position(Button::selectable))
 }
+/// A real direction change in the four-button home menu. Restore, redraw,
+/// confirmation and opening the first page are silent here.
+pub fn menu_move_sound(page: u32, action: Option<Action>, old: &str, new: &str) -> bool {
+    page == 5 && !old.is_empty() && old != new
+        && matches!(action, Some(Action::Left | Action::Right | Action::Up | Action::Down))
+        && matches!(new, "BTN_PLAY" | "BTN_OPTIONS" | "BTN_EXTRAS" | "BTN_INFO")
+}
+
 pub fn nearest(list: &[Button], focus: usize, action: Action) -> usize {
     let at = list[focus].center();
     list.iter()
@@ -275,6 +283,21 @@ impl Navigation {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn home_menu_sounds_only_on_new_directional_focus() {
+        use super::{menu_move_sound, Action::*};
+        for action in [Left, Right, Up, Down] {
+            assert!(menu_move_sound(5, Some(action), "BTN_PLAY", "BTN_OPTIONS"));
+            assert!(!menu_move_sound(5, Some(action), "BTN_PLAY", "BTN_PLAY"));
+            assert!(!menu_move_sound(5, Some(action), "", "BTN_OPTIONS"));
+            assert!(!menu_move_sound(12, Some(action), "BTN_PLAY", "BTN_INFO"));
+            assert!(!menu_move_sound(5, Some(action), "BTN_PLAY", "BTN_BACK"));
+        }
+        for action in [None, Some(Back), Some(Confirm)] {
+            assert!(!menu_move_sound(5, action, "BTN_PLAY", "BTN_EXTRAS"));
+        }
+    }
+
     use super::*;
     fn b(id: &str, x: f32, y: f32) -> Button {
         Button {

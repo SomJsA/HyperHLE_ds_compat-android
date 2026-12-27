@@ -28,6 +28,10 @@ import java.nio.charset.StandardCharsets;
 /** Native-timed captions and live display preferences; no input interception. */
 final class SubtitleOverlay {
     private static native long nativeSnapshot();
+    private static native String nativeClassic();
+    private final boolean classic;
+    private String lastClassic;
+    private String[] nativeRows;
     private static native long nativeTiming(long snapshot);
     private static native void nativeSetReady(boolean value);
     private static final String PREVIEW = "字幕显示预览：位置、字号、文字颜色与底板透明度。\n第二行会按可用宽度自动换行。";
@@ -56,6 +60,8 @@ final class SubtitleOverlay {
     SubtitleOverlay(Context context, View owner, Typeface font) throws Exception {
         OverlayTexts.load(context);
         this.context = context;
+        classic = context instanceof MainActivity && ((MainActivity) context).getIntent()
+                .getBooleanExtra(LauncherActivity.KEY_CLASSIC_HD, false);
         this.owner = owner;
         this.font = font;
         prefs = context.getSharedPreferences("overlay_display", Context.MODE_PRIVATE);
@@ -117,6 +123,15 @@ final class SubtitleOverlay {
     void draw(Canvas canvas, boolean running, float left, float top, float cw, float ch) {
         boolean ready = running && (OverlayStyle.external() ? OverlayStyle.layer("subtitle", "").enabled() : enabled) && captions.length > 1;
         if (ready != bridgeReady) { nativeSetReady(ready); bridgeReady = ready; }
+        if (classic) {
+            String packed = preview ? "\u00ff" + LauncherLanguage.text(
+                    "仿原版高清字幕\n保留游戏的断行与时机。", "Classic HD captions\nOriginal line breaks and timing.")
+                    : ready ? nativeClassic() : null;
+            if (packed != null && packed.length() > 1 && packed.charAt(0) != 0) {
+                drawClassic(canvas, packed, left, top, cw, ch);
+            }
+            return;
+        }
         long snapshot = ready ? nativeSnapshot() : 0;
         int index = (int)snapshot;
         boolean english=HdTextLanguage.isEnglish();
@@ -137,6 +152,52 @@ final class SubtitleOverlay {
                 mode,preview?(12_000L<<32):nativeTiming(snapshot),snapshot,preview);
     }
 
+    // Match the game's rows exactly. Fit the whole block, never re-wrap or
+    // run an independent timer. Alpha comes from the same native draw.
+    private void drawClassic(Canvas canvas, String packed, float left, float top, float cw, float ch) {
+        if (cw <= 0 || ch <= 0) return;
+        if (!packed.equals(lastClassic)) {
+            lastClassic = packed;
+            nativeRows = packed.substring(1).split("\n", -1);
+        }
+        OverlayStyle.Layer style = OverlayStyle.layer("subtitle", "");
+        if (!OverlayStyle.external()) {
+            style = new OverlayStyle.Layer(style.sources[0], style.sources[1], style.sources[2], localOverrides);
+        }
+        float unit = ch / 320f;
+        float widthPx = Math.min(cw, cw * style.number("width", 86, 10, 96) / 100f);
+        float pad = Math.min(widthPx * .1f, style.number("padding", 5, 0, 20) * unit);
+        float spacing = style.number("lineHeight", 1.12f, 1, 2);
+        float sizePx = style.get("fontSizeSp") instanceof Number
+                ? style.number("fontSizeSp", 22, 14, 44) * context.getResources().getDisplayMetrics().scaledDensity
+                : style.number("fontSize", 11.5f, 3, 36) * unit * RoleFonts.heightToEm(font);
+        text.setTextSize(sizePx);
+        float widest = 1;
+        for (String row : nativeRows) widest = Math.max(widest, text.measureText(row));
+        float maxHeight = Math.max(1, ch * style.number("maxHeight", 32, 10, 80) / 100f - 2 * pad);
+        float fit = Math.min((widthPx - 2 * pad) / widest,
+                maxHeight / Math.max(1, (text.descent() - text.ascent()) * spacing * nativeRows.length));
+        text.setTextSize(Math.max(1, sizePx * Math.min(1, fit)));
+        float stride = (text.descent() - text.ascent()) * spacing;
+        float box = 2 * pad + stride * nativeRows.length;
+        float x0 = left + Math.max(0, Math.min(cw - widthPx,
+                cw * style.number("x", 50, 0, 100) / 100f - widthPx / 2));
+        float y0 = top + Math.max(0, Math.min(ch - box, ch * style.number("y", 93, 0, 100) / 100f - box));
+        int alpha = Math.min(255, (int) packed.charAt(0));
+        panel.setColor(style.color("background", "#000000"));
+        panel.setAlpha(Math.round(alpha * style.number("opacity", .45f, 0, 1)));
+        float radius = unit * style.number("radius", 2, 0, 20);
+        canvas.drawRoundRect(x0, y0, x0 + widthPx, y0 + box, radius, radius, panel);
+        text.setColor(style.color("color", "#ffffff"));
+        text.setAlpha(alpha);
+        text.setTextAlign(Paint.Align.CENTER);
+        float baseline = y0 + pad - text.ascent();
+        for (String row : nativeRows) {
+            canvas.drawText(row, x0 + widthPx / 2, baseline, text);
+            baseline += stride;
+        }
+    }
+
     AlertDialog settings(Runnable closed) {
         preview = true;
         owner.invalidate();
@@ -145,11 +206,15 @@ final class SubtitleOverlay {
         controls.setPadding(24, 8, 24, 8);
         TextView note = new TextView(context);
         note.setText(LauncherLanguage.text("对白使用当前校订稿。设置实时预览并自动保存。长句可选大字分段或整段三行，按原对白片段时长显示。","Captions follow the selected game language. Changes preview live and save automatically. Long lines can use paged text or a three-line block, timed to the original dialogue."));
+        if (classic) note.setText(LauncherLanguage.text(
+                "仿原版字幕跟随游戏原有的断行、换段和淡入淡出。长句自动缩小以保持行数。",
+                "Classic HD uses the original line breaks, timing and fades. Long lines shrink to fit."));
         controls.addView(note);
         CheckBox toggle = new CheckBox(context);
         toggle.setText(LauncherLanguage.text("启用高清字幕接管（关闭后恢复原字幕）","Enable HD captions (turn off to restore original captions)")); toggle.setChecked(enabled);
         toggle.setOnCheckedChangeListener((button, checked) -> { prefs.edit().putBoolean("enabled", checked).apply(); reload(); });
         controls.addView(toggle);
+        if (!classic) {
         TextView modeLabel=new TextView(context);modeLabel.setText(LauncherLanguage.text("长句显示方式","Long-line display"));controls.addView(modeLabel);
         android.widget.Spinner modePicker=new android.widget.Spinner(context);
         android.widget.ArrayAdapter<String> modes=new android.widget.ArrayAdapter<>(context,android.R.layout.simple_spinner_item,new String[]{LauncherLanguage.text("大字分段","Paged large text"),LauncherLanguage.text("整段三行","Three-line block")});
@@ -161,6 +226,7 @@ final class SubtitleOverlay {
             }
             public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });controls.addView(modePicker);
+        }
         TextView sizeLabel=new TextView(context);controls.addView(sizeLabel);
         float reference=prefs.getFloat("size_reference",OverlayStyle.layer("subtitle","").number("fontSize",11.5f,3,36));
         sizeLabel.setText(prefs.contains("size")?LauncherLanguage.text("保留原字号：","Keeping original size: ")+size+LauncherLanguage.text(" sp；调整后使用 PC 参考字号"," sp; changes use the PC reference size"):LauncherLanguage.text("字号（与 PC 共用参考值）：","Text size (shared PC reference): ")+reference);

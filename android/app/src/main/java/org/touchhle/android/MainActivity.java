@@ -87,6 +87,8 @@ public class MainActivity extends SDLActivity {
     private AlertDialog pauseDialog;
     private boolean gameProcessExitScheduled;
     private boolean manualPause;
+    private ControllerGyroscope padGyro;
+    static native void nativePadAngularRate(float pitch, float yaw, boolean available);
     private int pendingGamepadPauseDevice = Integer.MIN_VALUE;
     private int pendingGamepadPauseKey = KeyEvent.KEYCODE_UNKNOWN;
     private int pauseGamepadButton;
@@ -140,6 +142,10 @@ public class MainActivity extends SDLActivity {
             padVibration = new ControllerVibration();
         }
         super.onCreate(savedInstanceState);
+        if (android.os.Build.VERSION.SDK_INT >= 31
+                && getIntent().getBooleanExtra(LauncherActivity.KEY_AIM_GYRO, false)) {
+            padGyro = new ControllerGyroscope();
+        }
         lockCurrentLandscapeSide();
         int cap = gameFrameLimit();
         if (mSurface != null && GameRefreshPolicy.eligible(cap)) {
@@ -183,6 +189,7 @@ public class MainActivity extends SDLActivity {
         super.onResume();
         if (orientationListener != null) orientationListener.enable();
         activityResumed=true;
+        if (padGyro != null) padGyro.resume(this);
         if (padVibration != null) padVibration.resume(this);
         updateRefreshHint();
         if (chapterOverlay != null) { chapterOverlay.setRunning(!manualPause); }
@@ -199,6 +206,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        if (padGyro != null) padGyro.suspend();
         if (padVibration != null) padVibration.suspend();
         DeadSpaceControllerManager.releaseTriggers();
         activityResumed=false;
@@ -216,6 +224,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (padGyro != null) padGyro.suspend();
         if (padVibration != null) padVibration.suspend();
         if (gameRefreshRate != null) {
             gameRefreshRate.close();
@@ -449,9 +458,10 @@ public class MainActivity extends SDLActivity {
         confirmReturnToLauncher();
     }
 
-    private void notePadForVibration(int deviceId) {
+    private void noteActivePad(int deviceId) {
         if (!activityResumed || manualPause || !hasWindowFocus() || menuFocus == null) return;
-        if (padVibration.select(deviceId)) {
+        if (padGyro != null) padGyro.select(deviceId);
+        if (padVibration != null && padVibration.select(deviceId)) {
             // Drop any pulse queued for the previous device and wake the
             // existing foreground menu timer. No dedicated polling thread.
             nativeTakePadPulse();
@@ -462,7 +472,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
-        if (padVibration != null && event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)
+        if ((padVibration != null || padGyro != null) && event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)
                 && event.getActionMasked() == android.view.MotionEvent.ACTION_MOVE
                 && (Math.abs(event.getX()) >= 0.25f || Math.abs(event.getY()) >= 0.25f
                 || Math.abs(event.getAxisValue(android.view.MotionEvent.AXIS_Z)) >= 0.25f
@@ -471,16 +481,16 @@ public class MainActivity extends SDLActivity {
                 || event.getAxisValue(android.view.MotionEvent.AXIS_RTRIGGER) > 0.25f
                 || event.getAxisValue(android.view.MotionEvent.AXIS_GAS) > 0.25f
                 || event.getAxisValue(android.view.MotionEvent.AXIS_BRAKE) > 0.25f)) {
-            notePadForVibration(event.getDeviceId());
+            noteActivePad(event.getDeviceId());
         }
         return super.dispatchGenericMotionEvent(event);
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (padVibration != null && event.getAction() == KeyEvent.ACTION_DOWN
+        if ((padVibration != null || padGyro != null) && event.getAction() == KeyEvent.ACTION_DOWN
                 && GamepadInput.isGamepad(event)) {
-            notePadForVibration(event.getDeviceId());
+            noteActivePad(event.getDeviceId());
         }
         int button = GamepadInput.button(event);
         if (handlePauseDialogGamepad(event, button)) return true;
@@ -716,6 +726,7 @@ public class MainActivity extends SDLActivity {
         if (!manualPause) {
             nativePrepareCaptionMenu();
             manualPause = true;
+            if (padGyro != null) padGyro.clear();
             if (padVibration != null) padVibration.clear();
             updateRefreshHint();
             if (chapterOverlay != null) { chapterOverlay.setRunning(false); }
@@ -913,6 +924,7 @@ public class MainActivity extends SDLActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
+        if (!hasFocus && padGyro != null) padGyro.clear();
         if (!hasFocus && padVibration != null) padVibration.clear();
         if (!hasFocus) DeadSpaceControllerManager.releaseTriggers();
         super.onWindowFocusChanged(hasFocus);
@@ -1238,6 +1250,11 @@ public class MainActivity extends SDLActivity {
         // preset; compatibility mode only disables the opening projection fix
         // and lowers the guest screen scale.
         setEnv("TOUCHHLE_DS_DEPTH_SIZE", "24");
+        setEnv("TOUCHHLE_DS_PAD_GYRO", getIntent().getBooleanExtra(LauncherActivity.KEY_AIM_GYRO, false) ? "1" : "0");
+        setEnv("TOUCHHLE_DS_AUDIO_BUFFER_BLOCKS", Integer.toString(getIntent().getIntExtra(LauncherActivity.KEY_AUDIO_BLOCKS, 6)));
+        setEnv("TOUCHHLE_DS_RENDER_SHORT_EDGE", Integer.toString(getIntent().getIntExtra(LauncherActivity.KEY_SHORT_EDGE, 0)));
+        setEnv("TOUCHHLE_DS_NATIVE_SUBTITLE_LAYOUT",
+                getIntent().getBooleanExtra(LauncherActivity.KEY_CLASSIC_HD, false) ? "1" : "0");
         setEnv("TOUCHHLE_DS_SUPERSAMPLE", Integer.toString(ResolutionPolicy.renderPercent(
                 getIntent().getIntExtra(LauncherActivity.KEY_SUPERSAMPLE, 100))));
         int msaa = ResolutionPolicy.msaaSamples(getIntent().getIntExtra(LauncherActivity.KEY_MSAA, 4));

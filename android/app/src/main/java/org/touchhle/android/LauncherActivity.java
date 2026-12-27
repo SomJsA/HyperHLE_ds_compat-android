@@ -56,6 +56,12 @@ public class LauncherActivity extends Activity {
     static final String KEY_RESOLUTION_MODE = "resolution_mode";
     static final String KEY_CAP = "fps_cap";
     static final String KEY_SUPERSAMPLE = "supersample";
+    static final String KEY_SHORT_EDGE = "render_short_edge";
+    static final String KEY_AUDIO_BLOCKS = "audio_buffer_blocks";
+    static final String KEY_CLASSIC_HD = "classic_hd_subtitles";
+    static final String KEY_AIM_GYRO = "aim_gyro";
+    private static final int[] EDGE_CHOICES = {0, 480, 540, 720, 900, 1080, 1440};
+    private static final int[] BLOCK_CHOICES = {6, 4, 3};
     static final String KEY_MSAA = "msaa_samples";
     static final String KEY_STRETCH = "viewport_stretch";
     /** R7 automatic full-frame (default on): the guest frame follows the real
@@ -166,6 +172,11 @@ public class LauncherActivity extends Activity {
     private int msaaSamples;
     private Button supersampleButton;
     private int renderPercent;
+    private int renderEdge;
+    private int audioBlocks;
+    private CheckBox classicHD;
+    private Button shortEdgeButton;
+    private Button audioButton;
     private static final int[] RENDER_STEPS = {100, 125, 150, 175, 200};
     private Button stretchButton;
     private Button fsrButton;
@@ -245,6 +256,8 @@ public class LauncherActivity extends Activity {
         scaleHack = prefs.getInt(KEY_SCALE, LaunchReview.recommendedScale(this, BuildConfig.BUNDLED_TEXTURES ? 8 : 3));
         fpsCap = GameRefreshPolicy.cap(prefs.getAll().get(KEY_CAP));
         renderPercent = ResolutionPolicy.renderPercent(prefs.getAll().get(KEY_SUPERSAMPLE));
+        renderEdge = EDGE_CHOICES[choiceIndex(EDGE_CHOICES, prefs.getAll().get(KEY_SHORT_EDGE))];
+        audioBlocks = BLOCK_CHOICES[choiceIndex(BLOCK_CHOICES, prefs.getAll().get(KEY_AUDIO_BLOCKS))];
         msaaSamples = ResolutionPolicy.msaaSamples(prefs.getAll().get(KEY_MSAA));
         stretchViewport = prefs.getBoolean(KEY_STRETCH, false);
         fullFrame = LaunchReview.fullFrame(prefs);
@@ -636,8 +649,15 @@ public class LauncherActivity extends Activity {
         LinearLayout qualityBlock = pageColumn();
         CheckBox overlayToggle = addToggle(qualityBlock, L("高清文字组件（章节 / 任务 / 字幕）"), L("章节、任务追踪与字幕的总开关；语言在下面选择，样式在外部预览器调整。"),
                 prefs.getBoolean("overlay_enabled", true));
-        overlayToggle.setOnCheckedChangeListener((button, checked) -> {prefs.edit().putBoolean("overlay_enabled", checked).apply();saveCurrentSettings();});
+        overlayToggle.setOnCheckedChangeListener((button, checked) -> {classicHD.setEnabled(checked);prefs.edit().putBoolean("overlay_enabled", checked).apply();saveCurrentSettings();});
 
+        classicHD = addToggle(qualityBlock,
+                LauncherLanguage.text("仿原版高清字幕", "Classic HD subtitles"),
+                LauncherLanguage.text("沿用游戏的原始断行、时间和字幕开关。关闭时使用当前高清样式。",
+                                      "Use the original line breaks, timing and in-game subtitle switch. Turn off for the current HD style."),
+                prefs.getBoolean(KEY_CLASSIC_HD, false));
+        classicHD.setEnabled(overlayToggle.isChecked());
+        classicHD.setOnCheckedChangeListener((button,checked) -> saveCurrentSettings());
         TextView hdLanguageLabel=text(L("游戏与高清文字语言"),13,COLOR_TEXT,true);
         hdLanguageLabel.setPadding(0,dp(8),0,dp(2));qualityBlock.addView(hdLanguageLabel);
         Spinner hdLanguagePicker=new Spinner(this);
@@ -680,6 +700,7 @@ public class LauncherActivity extends Activity {
         Button guide = addCycleButton(displayBlock, "", v -> showGraphicsGuide(false));
         guide.setText(LauncherLanguage.text("查看画质说明", "Graphics guide") + "   ›");
         textureSource = addCycleButton(displayBlock, "", v -> chooseTextures());
+        shortEdgeButton = addCycleButton(displayBlock, "", view -> chooseQueueOrEdge(false));
         supersampleButton = addCycleButton(displayBlock, "", view -> chooseSupersampling());
         msaaButton = addCycleButton(displayBlock, "", view -> chooseMsaa());
         lightingToggle=addToggle(displayBlock,L("高级光影"),
@@ -745,6 +766,11 @@ public class LauncherActivity extends Activity {
         updateSafeBlackGrayUi();
 
         LinearLayout controlsBlock=pageColumn();
+        addSection(controlsBlock, LauncherLanguage.text("游戏音频", "Game audio"));
+        audioButton = addCycleButton(controlsBlock, "", view -> chooseQueueOrEdge(true));
+        controlsBlock.addView(text(LauncherLanguage.text(
+                "缩短缓冲可减少声音延迟。若出现杂音或断音，请恢复标准 6 块。",
+                "A shorter buffer may reduce delay. If sound breaks up, restore the standard six blocks."), 13, COLOR_TEXT, false));
         addSection(controlsBlock, L("Android 输入"));
         tiltPulseToggle = addToggle(controlsBlock,
                 L("侧向切换模式冷却（Android）"),
@@ -1335,6 +1361,38 @@ private LinearLayout pageColumn(){
         }
     }
 
+    private static int choiceIndex(int[] choices, Object value) {
+        if (value instanceof Integer) {
+            for (int i=0; i<choices.length; i++) if (choices[i] == (Integer)value) return i;
+        }
+        return 0;
+    }
+
+    private String[] edgeOrQueueNames(boolean audio) {
+        if (audio) return new String[] {
+                LauncherLanguage.text("标准（6 块）","Standard (6 blocks)"),
+                LauncherLanguage.text("较短（4 块）","Short (4 blocks)"),
+                LauncherLanguage.text("最短（3 块）","Shortest (3 blocks)") };
+        String[] labels = new String[EDGE_CHOICES.length];
+        labels[0] = LauncherLanguage.text("沿用超采样设置","Use supersampling");
+        for (int i=1; i<labels.length; i++) labels[i] = EDGE_CHOICES[i] + " px";
+        return labels;
+    }
+
+    private void chooseQueueOrEdge(boolean audio) {
+        int[] choices = audio ? BLOCK_CHOICES : EDGE_CHOICES;
+        new AlertDialog.Builder(this)
+                .setTitle(audio ? LauncherLanguage.text("音频缓冲", "Audio buffer")
+                        : LauncherLanguage.text("固定渲染短边 · 不叠加超采样", "Fixed short edge · overrides supersampling"))
+                .setSingleChoiceItems(edgeOrQueueNames(audio), choiceIndex(choices, audio ? audioBlocks : renderEdge),
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            if (audio) audioBlocks = choices[which]; else renderEdge = choices[which];
+                            updateChoiceLabels();
+                            saveCurrentSettings();
+                        }).setNegativeButton(L("取消"), null).show();
+    }
+
     private void chooseSupersampling() {
         new AlertDialog.Builder(this)
                 .setTitle(LauncherLanguage.text("超采样 · 渲染分辨率", "Supersampling · render resolution"))
@@ -1424,6 +1482,11 @@ private LinearLayout pageColumn(){
         scaleButton.setText(scaleText + "   ›");
 
         updateTextureLabel();
+        shortEdgeButton.setText(LauncherLanguage.text("渲染短边","Render short edge")
+                + "  " + edgeOrQueueNames(false)[choiceIndex(EDGE_CHOICES, renderEdge)] + "   ›");
+        if (audioButton != null) audioButton.setText(LauncherLanguage.text("音频缓冲","Audio buffer")
+                + "  " + edgeOrQueueNames(true)[choiceIndex(BLOCK_CHOICES, audioBlocks)] + "   ›");
+        supersampleButton.setEnabled(renderEdge == 0);
         supersampleButton.setText(LauncherLanguage.text("超采样", "Supersampling")
                 + "  " + samplingNames()[(renderPercent - 100) / 25] + "   ›");
         updateMsaaLabel();
@@ -1720,6 +1783,10 @@ private LinearLayout pageColumn(){
         hint.setPadding(0,dp(8),0,0);
         rows.addView(hint);
         addSection(rows,en?"Sticks":"摇杆");
+        CheckBox aimGyro = addToggle(rows, en ? "Gyro aiming" : "陀螺仪瞄准",
+                en ? "Fine-tune aim by tilting the phone. Compatible controllers take priority on Android 12 or later."
+                   : "仅在瞄准时生效。倾斜手机微调，Android 12 及以上优先使用受支持手柄的陀螺仪。",
+                prefs.getBoolean(KEY_AIM_GYRO, false));
         CheckBox vibration = addToggle(rows, en ? "Controller vibration" : "手柄振动",
                 en ? "Short pulses when firing or taking damage. Requires a compatible controller."
                         : "开火或受伤时短暂振动。仅对支持振动的手柄生效。",
@@ -1777,6 +1844,7 @@ private LinearLayout pageColumn(){
         cancel.setOnClickListener(v->{
             System.arraycopy(GamepadBindings.parse(prefs.getString(GamepadBindings.KEY,null)),0,mapping,0,mapping.length);
             System.arraycopy(GamepadBindings.options(prefs.getString(GamepadBindings.STICKS,null),mapping),0,values,0,values.length);
+            aimGyro.setChecked(prefs.getBoolean(KEY_AIM_GYRO, false));
             vibration.setChecked(prefs.getBoolean(GamepadBindings.VIBRATION, false));
             manualSprint.setChecked(prefs.getBoolean(GamepadBindings.MANUAL_SPRINT, false));
             applyValues.run();
@@ -1784,6 +1852,7 @@ private LinearLayout pageColumn(){
         reset.setOnClickListener(v->{
             System.arraycopy(GamepadBindings.defaults(),0,mapping,0,mapping.length);
             System.arraycopy(GamepadBindings.options(null,mapping),0,values,0,values.length);
+            aimGyro.setChecked(false);
             vibration.setChecked(false);
             manualSprint.setChecked(false);
             applyValues.run();
@@ -1791,6 +1860,7 @@ private LinearLayout pageColumn(){
         save.setOnClickListener(v->{
             if(prefs.edit().putString(GamepadBindings.KEY, GamepadBindings.serialize(mapping))
                     .putString(GamepadBindings.STICKS,GamepadBindings.encode(values))
+                    .putBoolean(KEY_AIM_GYRO, aimGyro.isChecked())
                     .putBoolean(GamepadBindings.VIBRATION, vibration.isChecked())
                     .putBoolean(GamepadBindings.MANUAL_SPRINT, manualSprint.isChecked()).commit()) Toast.makeText(this,en?"Saved for the next game launch.":"已保存，下次启动游戏生效。",Toast.LENGTH_SHORT).show();
             else Toast.makeText(this,en?"Could not save gamepad settings.":"手柄设置保存失败。",Toast.LENGTH_LONG).show();
@@ -1933,6 +2003,9 @@ private LinearLayout pageColumn(){
                 .putInt(KEY_SCALE, scaleHack)
                 .putInt(KEY_CAP, fpsCap)
                 .putInt(KEY_SUPERSAMPLE, renderPercent)
+                .putInt(KEY_SHORT_EDGE, renderEdge)
+                .putInt(KEY_AUDIO_BLOCKS, audioBlocks)
+                .putBoolean(KEY_CLASSIC_HD, classicHD != null && classicHD.isChecked())
                 .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretchViewport)
                 .putBoolean(KEY_FULLFRAME, fullFrame)
@@ -2099,6 +2172,9 @@ private LinearLayout pageColumn(){
     private void resetDefaults() {
         fpsCap = GameRefreshPolicy.cap(null);
         renderPercent = 100;
+        renderEdge = 0;
+        audioBlocks = 6;
+        setChecked(classicHD, false);
         msaaSamples = ResolutionPolicy.msaaSamples(null);
         shadowBoostPercent = 0;
         tiltPulseEnabled = false;
@@ -2425,6 +2501,9 @@ private LinearLayout pageColumn(){
                 .putInt(KEY_SCALE, scale)
                 .putInt(KEY_CAP, cap)
                 .putInt(KEY_SUPERSAMPLE, renderPercent)
+                .putInt(KEY_SHORT_EDGE, renderEdge)
+                .putInt(KEY_AUDIO_BLOCKS, audioBlocks)
+                .putBoolean(KEY_CLASSIC_HD, classicHD != null && classicHD.isChecked())
                 .putInt(KEY_MSAA, msaaSamples)
                 .putBoolean(KEY_STRETCH, stretch)
                 .putInt(KEY_FSR, fsr)
@@ -2469,6 +2548,10 @@ private LinearLayout pageColumn(){
         intent.putExtra("scale_hack", scale);
         intent.putExtra("fps_cap", cap);
         intent.putExtra(KEY_SUPERSAMPLE, renderPercent);
+        intent.putExtra(KEY_SHORT_EDGE, renderEdge);
+        intent.putExtra(KEY_AUDIO_BLOCKS, audioBlocks);
+        intent.putExtra(KEY_CLASSIC_HD, classicHD.isChecked());
+        intent.putExtra(KEY_AIM_GYRO, prefs.getBoolean(KEY_AIM_GYRO, false));
         intent.putExtra(KEY_MSAA, msaaSamples);
         intent.putExtra("viewport_stretch", stretch);
         intent.putExtra("present_fsr", fsr);

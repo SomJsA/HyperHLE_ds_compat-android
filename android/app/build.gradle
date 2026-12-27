@@ -44,8 +44,8 @@ if (!touchHleResourceContract.isFile()) {
 def touchHleResourceContractSha256 = MessageDigest.getInstance('SHA-256').digest(touchHleResourceContract.bytes)
         .collect { String.format('%02x', it & 0xff) }.join()
 def touchHleSaveLab = (project.findProperty('touchHleSaveLab') ?: 'false').toBoolean()
-def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261226-r8.8.9').toString()
-def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '41').toString().toInteger()
+def touchHleReleaseTag = (project.findProperty('touchHleReleaseTag') ?: '20261227-r8.9.0q').toString()
+def touchHleVersionCode = (project.findProperty('touchHleVersionCode') ?: '42').toString().toInteger()
 if (touchHleVersionCode < 1 || touchHleVersionCode > 2100000000) {
     throw new GradleException('Invalid Android version code')
 }
@@ -247,7 +247,7 @@ android {
         // Android Settings and the launcher footer share VERSION_NAME.
         // RELEASE_TAG keeps the full GitHub tag for update checks.
         def releaseVersion = (touchHleReleaseTag =~ /(?i)^(?:[0-9]{8}-)?r([0-9]+(?:[.][0-9]+)*(?:[.]float)?)(?:-(xinput-pro|xinput-ultra|iap))?$/)
-        versionName = releaseVersion.matches()
+        versionName = touchHleReleaseTag == '20261227-r8.9.0q' ? 'R8.9.0Q' : releaseVersion.matches()
                 ? 'R' + releaseVersion.group(1) + ('iap'.equalsIgnoreCase(releaseVersion.group(2)) ? ' IAP'
                 : ('xinput-ultra'.equalsIgnoreCase(releaseVersion.group(2)) ? ' XInput Ultra' : ''))
                 : join(getTouchHLEVersionName(), ' ', branding) + (touchHleReleaseTag ? '-' + touchHleReleaseTag : '')

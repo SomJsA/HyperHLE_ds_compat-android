@@ -14,6 +14,7 @@ fn rerun_if_changed(path: &Path) {
 pub fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let package_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    rerun_if_changed(&package_root.join("src/ds_classic_jni.c"));
     rerun_if_changed(&package_root.join("src/gles/ds_ahb_bridge.c"));
 
     // Generate a list of dependencies with license and author information.
@@ -85,6 +86,7 @@ pub fn main() {
     // libc++_shared.so has to be copied into the APK. See README of cargo-ndk.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
         cc::Build::new()
+            .file("src/ds_classic_jni.c")
             .file("src/gles/ds_ahb_bridge.c")
             .file("src/gles/ds_ahb_vulkan_probe.c")
             .flag("-std=c11")

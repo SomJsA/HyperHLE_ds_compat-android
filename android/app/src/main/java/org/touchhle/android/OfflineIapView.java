@@ -20,6 +20,7 @@ final class OfflineIapView extends View implements Runnable {
     private static final RectF TAB = new RectF(321, 112, 467, 140);
     private static final RectF PANEL = new RectF(14, 147, 468, 276);
     private static final RectF BACK = new RectF(15, 278, 142, 312);
+    private static final RectF RIG = new RectF(148, 278, 308, 312);
     private static final RectF APPLY = new RectF(314, 278, 453, 312);
     private static final int EDGE = 0xff74cad8;
     private static final int TEXT = 0xffdefaff;
@@ -118,7 +119,7 @@ final class OfflineIapView extends View implements Runnable {
         if (state == 0 || getWidth() == 0 || getHeight() == 0) return;
         int flags = (int) state;
         boolean open = (flags & 2) != 0;
-        int focus = (flags >>> 8) & 3;
+        int focus = (flags & 4096) != 0 ? 4 : (flags >>> 8) & 3;
         canvas.save();
         canvas.scale(getWidth() / 480f, getHeight() / 320f);
         button(canvas, TAB, label("tab"), open || (flags & 1024) != 0);
@@ -139,6 +140,11 @@ final class OfflineIapView extends View implements Runnable {
                 text(canvas, label("switches", enabled ? 1 : 0), 389, y + 18, 11, 63, enabled ? EDGE : MUTED);
             }
             button(canvas, BACK, label("back"), false);
+            if ((flags & 2048) != 0) {
+                int visual = ((flags >>> 13) & 3) + 1;
+                int owned = ((flags >>> 15) & 3) + 1;
+                button(canvas, RIG, "‹  " + label("appearance") + "  " + visual + " / " + owned + "  ›", focus == 4);
+            }
             button(canvas, APPLY, label("apply"), focus == 3);
         }
         canvas.restore();
@@ -149,6 +155,7 @@ final class OfflineIapView extends View implements Runnable {
         if ((current & 2) == 0) return TAB.contains(x, y) ? 0 : -1;
         if (BACK.contains(x, y)) return 1;
         if (APPLY.contains(x, y)) return 5;
+        if ((current & 2048) != 0 && RIG.contains(x, y)) return x < RIG.centerX() ? 11 : 12;
         if (x >= 22 && x <= 460 && y >= 173 && y < 272) return 2 + (int) ((y - 173) / 33);
         return -2;  // While open, never forward touches to the game underneath.
     }

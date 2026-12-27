@@ -1531,6 +1531,8 @@ impl Environment {
         #[cfg(target_os = "android")]
         crate::ds_native_dialogue::prime(&mut self);
         #[cfg(target_os = "android")]
+        crate::ds_wardrobe::prime(&mut self);
+        #[cfg(target_os = "android")]
         crate::fs::ds_chapter_layout::prime(&mut self);
         #[cfg(target_os = "android")]
         crate::ds_skin_math::prime(&mut self);
@@ -1794,6 +1796,7 @@ impl Environment {
                 || crate::ds_full_frame::handle_breakpoint(self)
                 || crate::ds_loading_mask::handle_breakpoint(self)
                 || crate::ds_native_dialogue::handle_breakpoint(self)
+                || crate::ds_wardrobe::handle_breakpoint(self)
                 || crate::ds_chapter_paging::handle_breakpoint(self)
                 || crate::ds_chapter_overlay::handle_breakpoint(self))
         {

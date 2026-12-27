@@ -61,6 +61,7 @@ use crate::matrix::Matrix;
 use crate::options::Options;
 use crate::Environment;
 pub(crate) mod pad_feedback;
+mod ds_gyro;
 use sdl2::mouse::MouseButton;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::surface::Surface;
@@ -1222,6 +1223,8 @@ pub struct Window {
     key_stick_last: (f32, f32),
     _sensor_ctx: sdl2::SensorSubsystem,
     accelerometer: Option<sdl2::sensor::Sensor>,
+    #[cfg(target_os = "android")]
+    phone_gyro: Option<sdl2::sensor::Sensor>,
     virtual_cursor_last: Option<(f32, f32, bool, bool)>,
     virtual_cursor_last_unsticky: Option<(f32, f32, Instant)>,
     /// Window position where the left mouse button went down, so the matching
@@ -1696,6 +1699,14 @@ impl Window {
             controller_look_sampled: Instant::now(),
             key_stick: (0.0, 0.0),
             key_stick_last: (0.0, 0.0),
+            #[cfg(target_os = "android")]
+            phone_gyro: if ds_gyro::requested() {
+                let gyro = (0..sensor_ctx.num_sensors().unwrap_or(0))
+                    .filter_map(|i| sensor_ctx.open(i).ok())
+                    .find(|s| s.sensor_type() == sdl2::sensor::SensorType::Gyroscope);
+                echo!("[DSgyro] phone ready={}", gyro.is_some());
+                gyro
+            } else { None },
             _sensor_ctx: sensor_ctx,
             accelerometer,
             virtual_cursor_last: None,
@@ -1898,13 +1909,16 @@ impl Window {
         {
             let elapsed = self.controller_look_sampled.elapsed().as_secs_f32().min(1.0 / 30.0);
             self.controller_look_sampled = Instant::now();
-            if !self.controllers.is_empty()
+            let phone_aim = self.phone_gyro.is_some() && ds_gyro::active();
+            if (!self.controllers.is_empty() || phone_aim)
                 && self.android_menu.scene.is_none()
                 && !self.ds_capture_suspended && !self.backgrounded
                 && !crate::ds_android_iap::in_store()
             {
                 // A held stick keeps turning even if Android stops sending motion events.
-                let (x, y, _) = self.get_controller_stick(options, false);
+                let (sx, sy, _) = self.get_controller_stick(options, false);
+                let (x,y) = self.controllers.first().and_then(|p| ds_gyro::sample(p, (sx,sy)))
+                    .unwrap_or_else(|| ds_gyro::phone((sx,sy),self.phone_gyro.as_ref(), &self.video_ctx));
                 if x != 0.0 || y != 0.0 {
                     let (gx,gy)=ds_android_gamepad::settings().look;
                     self.ds_look_accum.0 += x * elapsed * 1080.0 * gx;
@@ -3934,6 +3948,7 @@ impl Window {
         if self.controllers.iter().any(|pad| pad.instance_id() == controller.instance_id()) {
             return;
         }
+        ds_gyro::connect(&controller);
         self.controllers.push(controller);
     }
 

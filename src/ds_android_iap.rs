@@ -34,6 +34,7 @@ struct Station {
     focus: u8,
     modules: u8,
     queued: Option<u8>,
+    rig: Option<crate::ds_wardrobe::Choice>,
     native_surface: Option<Surface>,
     native_focus: Focus,
     native_action: Option<Action>,
@@ -73,8 +74,13 @@ impl Station {
         if self.owner == 0 || (!self.open && self.last_confirmation) { return 0; }
         let flags = 1 | (u32::from(self.open) << 1) | (u32::from(self.loading) << 2)
             | (u32::from(self.applied) << 3) | (u32::from(self.failed) << 4)
-            | (u32::from(self.modules) << 5) | (u32::from(self.focus) << 8)
+            | (u32::from(self.modules) << 5) | (u32::from(self.focus & 3) << 8)
             | (u32::from(self.native_focus.offline) << 10);
+        // Bit 10 stays the native tab highlight. Cosmetic focus is independent.
+        let flags = flags | self.rig.filter(|_| self.open).map_or(0, |choice| {
+            (1 << 11) | (u32::from(self.focus == 4) << 12)
+                | (choice.selected << 13) | (choice.owned << 15)
+        });
         ((u64::from(self.token) << 32) | u64::from(flags)) as i64
     }
 
@@ -82,6 +88,7 @@ impl Station {
         if self.owner == 0 || token != self.token { return; }
         if action == 0 && !self.open && matches!(self.native_surface, Some(Surface::List(_))) {
             self.native_action = None;
+            self.rig = None;
             self.open = true;
             self.loading = true;
             self.applied = false;
@@ -90,6 +97,7 @@ impl Station {
             echo!("[DSAndroidIap] opened store={:#x}", self.owner);
         } else if action == 1 {
             self.native_action = None;
+            self.rig = None;
             self.open = false;
             self.loading = false;
             self.queued = None;
@@ -102,6 +110,10 @@ impl Station {
             match action {
                 2..=4 => { self.focus = (action - 2) as u8; self.activate(); }
                 5 => { self.focus = 3; self.activate(); }
+                6 if self.focus == 4 => self.focus = 2,
+                9 if self.focus == 3 && self.rig.is_some() => self.focus = 4,
+                9 | 10 if self.focus == 4 => self.select_appearance(action == 10),
+                11 | 12 => self.select_appearance(action == 12),
                 6 => self.focus = self.focus.saturating_sub(1),
                 7 => self.focus = (self.focus + 1).min(3),
                 8 => self.activate(),
@@ -115,8 +127,18 @@ impl Station {
         }
     }
 
+    fn select_appearance(&mut self, forward: bool) {
+        if let Some(choice) = &mut self.rig {
+            choice.step(forward);
+            self.focus = 4;
+            self.applied = false;
+            echo!("[DSwardrobe] preview {}/{}", choice.selected + 1, choice.owned + 1);
+        }
+    }
+
     fn activate(&mut self) {
-        if self.focus == 3 { self.queued = Some(self.modules); }
+        if self.focus == 4 { self.select_appearance(true); }
+        else if self.focus == 3 { self.queued = Some(self.modules); }
         else { self.modules ^= 1 << self.focus; self.applied = false; }
     }
 }
@@ -260,6 +282,7 @@ fn settings(env: &mut Environment, player: u32, requested: Option<u8>) -> Option
 }
 
 pub(crate) fn present(env: &mut Environment, frame: u64) {
+    crate::ds_wardrobe::flush();
     if !*VERIFIED.get_or_init(|| verified(env)) { return; }
     if frame % 4 != 0 && !in_store() { return; }
     let Some((store, player, widget, store_state, popup_mode)) = active_station(env) else {
@@ -274,7 +297,8 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
     } else {
         None
     };
-    let (token, command, disable_route) = {
+    crate::ds_wardrobe::ready(env, owner, player);
+    let (token, command, draft, disable_route) = {
         let mut state = STATE.lock().unwrap();
         state.observe(owner);
         state.observe_surface(surface);
@@ -325,17 +349,51 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
         if disable_route { state.route_disabled = true; }
         let command = state.queued.take();
         state.loading = true;
-        (state.token, command, disable_route)
+        (state.token, command, state.rig.filter(|c| c.changed()), disable_route)
     };
     if disable_route {
         let _: () = GuestFunction::from_addr_with_thumb_bit(ENABLE).call_from_host(env, (widget, false));
         echo!("[DSAndroidIap] disabled original network route owner={owner:#x}");
     }
     let actual = settings(env, player, command);
+    // Guest callbacks may re-enter the host. Never hold STATE while doing this.
+    let rig = crate::ds_wardrobe::choice(env, player);
+    let fitted = draft.map(|selection| command.is_some() && command == actual
+        && crate::ds_wardrobe::animate(env, owner, player, selection));
     let mut state = STATE.lock().unwrap();
     if state.owner != owner || state.token != token { return; }
     state.loading = false;
+    if fitted == Some(true) {
+        state.observe(0);
+        return;
+    }
+    state.rig = rig;
     if let Some(actual) = actual { state.modules = actual; }
     state.applied = command.is_some() && command == actual;
-    state.failed = actual.is_none() || (command.is_some() && command != actual);
+    state.failed = fitted == Some(false) || actual.is_none() || (command.is_some() && command != actual);
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn appearance_draft_does_not_set_module_or_tab_bits() {
+        let mut station = Station { owner: 1, open: true, ..Station::default() };
+        station.rig = Some(crate::ds_wardrobe::Choice { owned: 3, applied: 3, selected: 3 });
+        for action in [7, 7, 7, 9, 9, 9] { station.action(0, action); }
+        let bits = station.snapshot() as u32;
+        assert_eq!((bits >> 10) & 7, 6);
+        assert_eq!((bits >> 13) & 3, 1);
+        assert_eq!((bits >> 15) & 3, 3);
+        assert_eq!(station.modules, 0);
+        assert_eq!(station.queued, None);
+        station.action(0, 7);
+        station.action(0, 8);
+        assert_eq!(station.queued, Some(0));
+        station.action(0, 1);
+        assert_eq!(station.queued, None);
+        assert_eq!(station.rig, None);
+        assert_eq!(station.snapshot() as u32 & (1 << 11), 0);
+    }
 }

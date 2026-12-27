@@ -272,6 +272,24 @@ fn scan(env: &mut Environment, scene: Scene) -> Vec<Button> {
     });
     list
 }
+// Only reuse the widget's native selection cue. PreInteract would also
+// activate a button, and a synthetic pointer release can double-confirm.
+fn play_menu_move(env: &mut Environment, widget: u32) {
+    const PLAY_SOUND: u32 = 0x0030_2ef8;
+    let Some(enabled) = widget.checked_add(0xb6) else { return; };
+    let cue = widget + 0xa0;
+    if env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(enabled), 1) != Some(&[1][..])
+        || name(env, cue).as_deref() != Some("deadspace/ui/select")
+        || !opcode_matches(env, PLAY_SOUND, &[0xe92d_4080, 0xe3a0_1000, 0xe1a0_700d,
+                                           0xe1a0_2001, 0xe1a0_3001, 0xebff_ff7f, 0xe8bd_8080])
+    {
+        return;
+    }
+    let _: () = GuestFunction::from_addr_and_thumb_flag(PLAY_SOUND, false)
+        .call_from_host(env, (cue,));
+    echo!("[DSandroidMenu] native move cue dispatched");
+}
+
 fn send(env: &mut Environment, scene: Scene, b: &Button) {
     if !ready(env, scene)
         || !valid(env, b)
@@ -411,6 +429,10 @@ pub fn present(env: &mut Environment) {
         b.id,
         b.rect
     );
+    if !difficulty && nav::menu_move_sound(page, cmd, &prior, &b.id) {
+        play_menu_move(env, b.widget);
+        return;
+    }
     let selector = nav::selection(page, &b.id).is_some();
     let diff = nav::difficulty(&b.id).filter(|_| difficulty);
     if selector && !selected(env, scene, &b.id) {
