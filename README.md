@@ -5,9 +5,9 @@
 本项目使用 AI 辅助开发，部分可选高清纹理也使用了 AI 放大。[了解详情](#ai-use)  
 I use AI to help develop this project and upscale some textures in the optional HD packs. [How I use AI](#ai-use)
 
-**DATA 和 HD 两个 APK 都已内置游戏数据和纹理**，任选一个安装即可，无需另外下载 [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md)、原版 IPA 或纹理包。
+**首次安装请选择 DATA 或 HD**。这两种 APK 均已内置游戏数据和纹理，无需另外下载 [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md)、原版 IPA 或纹理包。
 
-**Both APKs include the game data and textures.** Install just one. You don’t need a separate download of [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md), the original IPA or a texture pack.
+**Choose DATA or HD for your first install.** Both include game data and textures. You don’t need a separate download of [`vandal.marker`](https://github.com/SomJsA/DeadSpaceMobile-Restored/blob/main/%E5%A6%82%E4%BD%95%E8%8E%B7%E5%BE%97vandal.marker.md), the original IPA or a texture pack.
 
 可选高清纹理 / Optional HD textures · [Google Drive · `vandal.marker`](https://drive.google.com/file/d/1Y3J_khnFwWAmIHUsF7dzpf3s2xiwsU7V/view?usp=sharing)
 
@@ -17,10 +17,30 @@ I use AI to help develop this project and upscale some textures in the optional 
 | --- | --- | --- |
 | **DATA** | 原版纹理 / Original textures | 内存占用较低，拿不准时推荐这一版。 / Uses less memory. Start here if you’re unsure. |
 | **HD** | 4× 高清纹理 / 4× HD textures | 纹理更清晰，内存占用更高。 / Sharper textures with higher memory use. |
+| **SHELL_UPDATEONLY** | 仅程序 / App only | 可以用于在 HD 或 DATA 版本上覆盖安装。 / Install over HD or DATA to update the app. |
 
-两个版本使用相同的应用 ID，不能并排安装。升级或切换版本前请备份存档。从[发布页](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest)下载所选 APK。首次启动时，检查画面设置并点「确认并启动」。
+三个包的应用 ID 相同。SHELL_UPDATEONLY 可以用于在 HD 或 DATA 版本上覆盖安装。升级或切换版本前请备份存档。从[发布页](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest)下载所选 APK。首次启动时，检查画面设置并点「确认并启动」。
 
-Both variants share an application ID and can’t be installed side by side. Back up your saves before updating or switching variants. Download your chosen APK from the [release page](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest). On first launch, review the graphics settings and confirm to start the game.
+All three packages share the same application ID. SHELL_UPDATEONLY can update either HD or DATA. Back up your saves before updating or switching variants. Download your chosen APK from the [release page](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/latest). On first launch, review the graphics settings and confirm to start the game.
+
+如果启动器提示缺少游戏资源，用同一项目的 DATA 或 HD 覆盖安装。请保留现有应用和数据。
+
+If the launcher reports missing resources, install DATA or HD from this project over your current app. Keep the existing app and its data.
+
+## 额外内容 / Extras
+
+[R8.9.0Q · Android b42](https://github.com/SomJsA/HyperHLE_ds_compat-android/releases/tag/20261228-r8.9.0q)
+
+在局内交易站打开 **额外内容**。进入 **内购模块** 可分别开关伤害、护甲和信用点模块。进入 **护甲换装** 可穿回已经购买的防护服。默认继承最高已购防护，关闭继承则按穿着的等级减伤。选择「应用」生效，应用前返回可取消。两个页面均可离线使用，无需付费。
+
+Open **Extras** at an in-game store. Under **IAP modules**, toggle Damage, Armor and Credits independently. **Suit wardrobe** lets you wear any suit you already own. Keep your best protection by default, or turn off **Keep best armor stats** to use the protection of the suit you wear. Select **Apply** to save or go back to cancel. Both options work offline and are free.
+
+换装后请等动画结束再离店。外观和护甲继承设置按档案保存在本机。换设备或导入存档后，可在「额外内容 → 护甲换装」重新选择。  
+Wait for the fitting animation to finish before leaving. Suit and armor preferences are saved locally for each profile. After moving or importing a save, you can reselect them in **Extras → Suit wardrobe**.
+
+本版已内置部分 MOD 扩展能力，敬请期待。  
+This release lays the groundwork for future mod support. Stay tuned!
+
 
 ---
 
