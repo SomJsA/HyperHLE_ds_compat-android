@@ -56,6 +56,8 @@ mod ds_native_dialogue;
 #[cfg(target_os = "android")]
 mod ds_wardrobe;
 #[cfg(target_os = "android")]
+mod ds_extras;
+#[cfg(target_os = "android")]
 mod ds_chapter_paging;
 mod ds_game_clock;
 mod ds_display_frame;

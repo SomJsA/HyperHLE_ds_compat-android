@@ -5,6 +5,8 @@
  */
 //! Never write the character's purchased RIG level. The visual mesh selector
 //! is a single load inside Player::ApplyRigLevel before the two quality paths.
+//! Only the two armor thresholds in Player::OnDamageReceived may see a lower
+//! tier. Upgrade, achievement, HP, inventory and save paths always see ownership.
 use crate::abi::{CallFromHost, GuestFunction};
 use crate::cpu::Cpu;
 use crate::ds_chapter_overlay::{patch, word};
@@ -20,6 +22,8 @@ const HEAL: u32 = 0x0004_91bc;
 const REBUILD: u32 = 0x0004_2b28;
 const SELECT_MESH: u32 = 0x0004_3000;
 const CHECK_ACHIEVEMENT: u32 = 0x0004_3e64;
+const DEFENSE_HIGH: u32 = 0x0005_298c;
+const DEFENSE_LOW: u32 = 0x0005_29ac;
 const SIGNATURE: &[(u32, u32)] = &[
     (PROFILE_READ, 0xe1a0_0005),
     (PROFILE_READ + 4, 0xe247_d018),
@@ -49,10 +53,21 @@ const SIGNATURE: &[(u32, u32)] = &[
     (CHECK_ACHIEVEMENT, 0xe590_0550),
     (CHECK_ACHIEVEMENT + 4, 0xe350_0003),
     (CHECK_ACHIEVEMENT + 8, 0x1a00_002d),
+    (0x52874, 0xe1a0_4000),      // mov r4, r0 (Player*)
+    (DEFENSE_HIGH, 0xe594_5550), // ldr r5, [r4, #0x550]
+    (DEFENSE_HIGH + 4, 0xeb00_aeac),
+    (DEFENSE_HIGH + 8, 0xe590_00d8),
+    (DEFENSE_HIGH + 12, 0xe155_0000),
+    (DEFENSE_HIGH + 16, 0x3a00_0002),
+    (DEFENSE_LOW, 0xe594_5550),
+    (DEFENSE_LOW + 4, 0xeb00_aea4),
+    (DEFENSE_LOW + 8, 0xe590_00d0),
+    (DEFENSE_LOW + 12, 0xe155_0000),
+    (DEFENSE_LOW + 16, 0x3a00_0002),
 ];
 const BKPT: u32 = 0xe120_0070;
 
-const SITES: [u32; 7] = [
+const SITES: [u32; 9] = [
     PROFILE_READ,
     PROFILE_SET,
     EXIT_ANIMATION,
@@ -60,40 +75,110 @@ const SITES: [u32; 7] = [
     SELECT_MESH,
     CHECK_ACHIEVEMENT,
     HEAL,
+    DEFENSE_HIGH,
+    DEFENSE_LOW,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Choice {
+    slot: usize,
+    player: u32,
     pub(crate) owned: u32,
     pub(crate) applied: u32,
     pub(crate) selected: u32,
+    pub(crate) inherit: bool,
+    applied_inherit: bool,
+    pub(crate) session_only: bool,
 }
 impl Choice {
+    fn new(slot: usize, player: u32, look: Look) -> Self {
+        Self {
+            slot,
+            player,
+            owned: look.owned,
+            applied: look.visual,
+            selected: look.visual,
+            inherit: look.inherit,
+            applied_inherit: look.inherit,
+            session_only: UNSAVED.get()[slot],
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn example(owned: u32) -> Self {
+        Self::new(
+            0,
+            0x1000,
+            Look {
+                owned,
+                visual: owned,
+                inherit: true,
+            },
+        )
+    }
+    pub(crate) fn slot_number(&self) -> u32 {
+        self.slot as u32 + 1
+    }
+    pub(crate) fn reset(&mut self) {
+        self.selected = self.applied;
+        self.inherit = self.applied_inherit;
+    }
+    fn matches_applied(mut self, current: Option<Self>) -> bool {
+        self.reset();
+        Some(self) == current
+    }
+    pub(crate) fn defense(&self) -> u32 {
+        if self.inherit {
+            self.owned
+        } else {
+            self.selected
+        }
+    }
     pub(crate) fn step(&mut self, forward: bool) {
         let count = self.owned + 1;
         self.selected = (self.selected + if forward { 1 } else { count - 1 }) % count;
     }
     pub(crate) fn changed(&self) -> bool {
-        self.selected != self.applied
+        self.selected != self.applied || self.inherit != self.applied_inherit || self.session_only
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Look {
     owned: u32,
     visual: u32,
+    inherit: bool,
 }
 impl Look {
     fn read(value: &str) -> Option<Self> {
         let mut parts = value.split_ascii_whitespace();
-        if parts.next() != Some("DSRig1") {
-            return None;
-        }
+        let version = parts.next()?;
         let owned = parts.next()?.parse::<u32>().ok()?.checked_sub(1)?;
         let visual = parts.next()?.parse::<u32>().ok()?.checked_sub(1)?;
+        // Existing, appearance-only slots always keep their full protection.
+        let inherit = match version {
+            "DSRig1" => true,
+            "DSRig2" => match parts.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+            _ => return None,
+        };
         if parts.next().is_some() {
             return None;
         }
-        mesh(owned, visual).map(|_| Self { owned, visual })
+        mesh(owned, visual).map(|_| Self {
+            owned,
+            visual,
+            inherit,
+        })
+    }
+    fn encode(self) -> String {
+        // Keep the original reader compatible whenever no new flag is needed.
+        if self.inherit {
+            format!("DSRig1 {} {}\n", self.owned + 1, self.visual + 1)
+        } else {
+            format!("DSRig2 {} {} 0\n", self.owned + 1, self.visual + 1)
+        }
     }
     fn choose(self, owned: u32) -> Option<u32> {
         (self.owned == owned)
@@ -110,23 +195,27 @@ fn file(slot: usize) -> std::path::PathBuf {
     crate::paths::user_data_base_path().join(format!("rig-appearance-v1-slot{}.txt", slot + 1))
 }
 fn load(slot: usize) -> Option<Look> {
-    let path = file(slot);
+    load_at(&file(slot))
+}
+
+fn load_at(path: &std::path::Path) -> Option<Look> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 64 {
         return None;
     }
     Look::read(&std::fs::read_to_string(path).ok()?)
 }
-fn save(slot: usize, look: Look) -> std::io::Result<()> {
+fn save_at(path: &std::path::Path, look: Look) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
-    let path = file(slot);
-    if let Ok(meta) = path.symlink_metadata() {
-        if !meta.is_file() || meta.len() > 64 || load(slot).is_none() {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() || meta.len() > 64 || load_at(path).is_none() => {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "unrecognised RIG preference",
             ));
         }
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     let mut out = std::fs::OpenOptions::new()
@@ -134,10 +223,10 @@ fn save(slot: usize, look: Look) -> std::io::Result<()> {
         .create_new(true)
         .open(&tmp)?;
     let result = (|| {
-        writeln!(out, "DSRig1 {} {}", look.owned + 1, look.visual + 1)?;
+        out.write_all(look.encode().as_bytes())?;
         out.flush()?;
         drop(out);
-        std::fs::rename(&tmp, &path)
+        std::fs::rename(&tmp, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
@@ -164,12 +253,17 @@ thread_local! {
     static READY:Cell<bool>=const {Cell::new(false)};
     static PROFILE:Cell<Option<usize>>=const {Cell::new(None)};
     static PREFS:Cell<[Option<Look>;3]>=const {Cell::new([None;3])};
+    // Bind a worn tier to the exact player and slot that chose its mesh.
+    static WORN:Cell<Option<(usize,u32,u32)>>=const {Cell::new(None)};
     static CHANGE:Cell<Option<Change>>=const {Cell::new(None)};
     static SAVE:Cell<Option<(usize,Look)>>=const {Cell::new(None)};
+    static UNSAVED:Cell<[bool;3]>=const {Cell::new([false;3])};
+    static TRACE_HITS:Cell<bool>=const {Cell::new(false)};
 }
 pub(crate) fn prime(env: &mut Environment) {
     READY.set(false);
     PROFILE.set(None);
+    WORN.set(None);
     CHANGE.set(None);
     SAVE.set(None);
     PREFS.set([None; 3]);
@@ -180,6 +274,8 @@ pub(crate) fn prime(env: &mut Environment) {
     {
         return;
     }
+    UNSAVED.set([false; 3]);
+    TRACE_HITS.set(std::env::var("TOUCHHLE_DS_RIG_TRACE").as_deref() == Ok("1"));
     PREFS.set([load(0), load(1), load(2)]);
     for pc in SITES {
         patch(env, pc, BKPT);
@@ -187,14 +283,37 @@ pub(crate) fn prime(env: &mut Environment) {
     READY.set(true);
     echo!("[DSwardrobe] native store animation available");
 }
-fn appearance(slot: usize, owned: u32) -> u32 {
+fn current(slot: usize, owned: u32) -> Look {
     PREFS.get()[slot]
-        .and_then(|choice| choice.choose(owned))
-        .unwrap_or(owned)
+        .filter(|p| p.choose(owned).is_some())
+        .unwrap_or(Look {
+            owned,
+            visual: owned,
+            inherit: true,
+        })
+}
+fn protection(player: u32, owned: u32) -> u32 {
+    let Some(slot) = PROFILE.get() else {
+        return owned;
+    };
+    let look = current(slot, owned);
+    if !look.inherit && WORN.get() == Some((slot, player, look.visual)) {
+        look.visual
+    } else {
+        owned
+    }
+}
+fn remember(slot: usize, player: u32, look: Look) {
+    let mut prefs = PREFS.get();
+    prefs[slot] = Some(look);
+    PREFS.set(prefs);
+    WORN.set(Some((slot, player, look.visual)));
+    SAVE.set(Some((slot, look)));
 }
 fn change_profile(index: u32) {
     let slot = (index < 3).then_some(index as usize);
     if PROFILE.replace(slot) != slot {
+        WORN.set(None);
         echo!("[DSwardrobe] archive index={index}");
     }
 }
@@ -213,12 +332,17 @@ pub(crate) fn ready(env: &Environment, owner: u32, player: u32) {
 }
 pub(crate) fn flush() {
     if let Some((slot, look)) = SAVE.take() {
-        match save(slot, look) {
+        let result = save_at(&file(slot), look);
+        let mut unsaved = UNSAVED.get();
+        unsaved[slot] = result.is_err();
+        UNSAVED.set(unsaved);
+        match result {
             Ok(()) => echo!(
-                "[DSwardrobe] saved archive={} owned={} visual={}",
+                "[DSwardrobe] saved archive={} owned={} visual={} inherit={}",
                 slot + 1,
                 look.owned + 1,
-                look.visual + 1
+                look.visual + 1,
+                look.inherit
             ),
             Err(error) => echo!("[DSwardrobe] session only: {}", error),
         }
@@ -230,15 +354,10 @@ pub(crate) fn choice(env: &Environment, player: u32) -> Option<Choice> {
     }
     let slot = PROFILE.get()?;
     let owned = word(env, player.checked_add(0x550)?)?;
-    if !(1..=3).contains(&owned) {
+    if owned > 3 {
         return None;
     }
-    let applied = appearance(slot, owned);
-    Some(Choice {
-        owned,
-        applied,
-        selected: applied,
-    })
+    Some(Choice::new(slot, player, current(slot, owned)))
 }
 
 fn branch(env: &mut Environment, pc: u32) {
@@ -276,6 +395,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     } else {
         let reg = match pc {
             SELECT_MESH => 1,
+            DEFENSE_HIGH | DEFENSE_LOW => 4,
             CHECK_ACHIEVEMENT => 0,
             _ => 5,
         };
@@ -285,6 +405,15 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
         };
         let transition = CHANGE.get().filter(|c| c.player == player);
         match pc {
+            DEFENSE_HIGH | DEFENSE_LOW => {
+                // Emulate LDR only. BL, condition flags, thresholds and multipliers
+                // are left to the game, including any active armor module.
+                let tier = protection(player, owned);
+                env.cpu.regs_mut()[5] = tier;
+                if tier != owned && TRACE_HITS.get() {
+                    echo!("[DSwardrobe] damage pc={pc:#x} actor={player:#x} owned={owned} armor={tier}");
+                }
+            }
             LEVEL_UP => {
                 env.cpu.regs_mut()[0] = owned;
                 if let Some(mut change) = transition.filter(|c| c.phase == Phase::Exit) {
@@ -305,7 +434,11 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
                     }
                     choice.unwrap_or(owned)
                 } else {
-                    PROFILE.get().map_or(owned, |slot| appearance(slot, owned))
+                    PROFILE.get().map_or(owned, |slot| {
+                        let visual = current(slot, owned).visual;
+                        WORN.set(Some((slot, player, visual)));
+                        visual
+                    })
                 };
                 echo!("[DSwardrobe] actor={player:#x} archive={:?} owned={owned} visual={visual} quality={}",PROFILE.get(),env.cpu.regs()[0]);
                 env.cpu.regs_mut()[1] = visual;
@@ -330,10 +463,7 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
                         && c.appearance.choose(owned).is_some()
                         && PROFILE.get() == Some(c.slot)
                     {
-                        let mut prefs = PREFS.get();
-                        prefs[c.slot] = Some(c.appearance);
-                        PREFS.set(prefs);
-                        SAVE.set(Some((c.slot, c.appearance)));
+                        remember(c.slot, player, c.appearance);
                         echo!(
                             "[DSwardrobe] fitted actor={player:#x} owned={owned} visual={}",
                             c.appearance.visual
@@ -351,17 +481,13 @@ pub(crate) fn handle_breakpoint(env: &mut Environment) -> bool {
     branch(env, pc + 4);
     true
 }
-pub(crate) fn animate(env: &mut Environment, owner: u32, player: u32, draft: Choice) -> bool {
+pub(crate) fn apply(env: &mut Environment, owner: u32, player: u32, draft: Choice) -> bool {
     let Some(slot) = PROFILE.get() else {
         return false;
     };
     if !draft.changed()
         || mesh(draft.owned, draft.selected).is_none()
-        || choice(env, player)
-            != Some(Choice {
-                selected: draft.applied,
-                ..draft
-            })
+        || !draft.matches_applied(choice(env, player))
         || CHANGE.get().is_some()
         || owner.checked_add(0x1d0).and_then(|p| word(env, p)) != Some(4)
         || !matches!(
@@ -377,7 +503,15 @@ pub(crate) fn animate(env: &mut Environment, owner: u32, player: u32, draft: Cho
     let appearance = Look {
         owned: draft.owned,
         visual: draft.selected,
+        inherit: draft.inherit,
     };
+    // The armor flag alone changes no mesh. Commit it without playing a purchase
+    // animation, touching StoreKit, or waiting for a second visit to the store.
+    if draft.selected == draft.applied {
+        remember(slot, player, appearance);
+        flush();
+        return true;
+    }
     CHANGE.set(Some(Change {
         owner,
         player,
@@ -414,7 +548,8 @@ mod tests {
         assert_eq!(
             Look {
                 owned: 2,
-                visual: 1
+                visual: 1,
+                inherit: true,
             }
             .choose(3),
             None
@@ -434,14 +569,107 @@ mod tests {
             assert!(Look::read(bad).is_none());
         }
         assert_eq!(Look::read("DSRig1 4 2\n").unwrap().choose(3), Some(1));
-        let mut c = Choice {
-            owned: 3,
-            selected: 3,
-            applied: 3,
-        };
+        let mut c = Choice::example(3);
         c.step(true);
         assert_eq!(c.selected, 0);
         c.step(false);
         assert!(!c.changed());
+    }
+
+    #[test]
+    fn writes_are_atomic_per_slot_and_do_not_replace_unknown_data() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "rig-slots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let a = root.join("rig-appearance-v1-slot1.txt");
+        let b = root.join("rig-appearance-v1-slot2.txt");
+        let c = root.join("rig-appearance-v1-slot3.txt");
+        fs::write(&a, b"DSRig1 4 2\n").unwrap();
+        fs::write(&c, b"future preference").unwrap();
+        let best = load_at(&a).unwrap();
+        let worn = Look {
+            inherit: false,
+            ..best
+        };
+        save_at(&b, best).unwrap();
+        save_at(&a, worn).unwrap();
+        assert_eq!(load_at(&a), Some(worn));
+        assert_eq!(load_at(&b), Some(best));
+        assert!(save_at(&c, worn).is_err());
+        assert_eq!(fs::read(&c).unwrap(), b"future preference");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        assert_eq!(Choice::new(2, 0x1000, best).slot_number(), 3);
+        for path in [a, b, c] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_owned_and_worn_roundtrip() {
+        assert!(Look::read("DSRig1 4 2").unwrap().inherit);
+        for owned in 0..4 {
+            for visual in 0..=owned {
+                for inherit in [false, true] {
+                    let look = Look {
+                        owned,
+                        visual,
+                        inherit,
+                    };
+                    assert_eq!(Look::read(&look.encode()), Some(look));
+                    let mut draft = Choice::new(2, 0x4000, look);
+                    assert_eq!(draft.defense(), if inherit { owned } else { visual });
+                    assert!(!draft.changed());
+                    draft.inherit = !inherit;
+                    assert!(draft.changed());
+                    assert!(!draft.matches_applied(Some(Choice::new(1, 0x4000, look))));
+                    assert!(!draft.matches_applied(Some(Choice::new(2, 0x5000, look))));
+                    assert!(draft.matches_applied(Some(Choice::new(2, 0x4000, look))));
+                    draft.reset();
+                    assert_eq!(draft, Choice::new(2, 0x4000, look));
+                }
+            }
+        }
+        for bad in [
+            "DSRig2 4 3 yes",
+            "DSRig2 4 3 2",
+            "DSRig2 4 3 0 0",
+            "DSRig2 2 4 0",
+            "DSRig2 0 1 1",
+            "DSRig2 4 0 0",
+            "DSRig1 4 2 0",
+            "DSRig3 4 2 1",
+        ] {
+            assert!(Look::read(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn protection_follows_only_the_fitted_actor_and_slot() {
+        let p = 0x32a00000;
+        change_profile(0);
+        remember(0, p, Look::read("DSRig2 4 1 0").unwrap());
+        assert_eq!(protection(p, 3), 0);
+        assert_eq!(protection(p + 16, 3), 3);
+        assert_eq!(protection(p, 2), 2); // new or mismatched ownership
+        change_profile(1);
+        assert_eq!(protection(p, 3), 3);
+        remember(1, p, Look::read("DSRig1 4 2").unwrap());
+        assert_eq!(protection(p, 3), 3);
+        change_profile(0);
+        assert_eq!(protection(p, 3), 3); // no mesh for this actor after a slot change
+        WORN.set(Some((0, p, 0)));
+        assert_eq!(protection(p, 3), 0);
+        change_profile(3);
+        assert_eq!(protection(p, 3), 3);
+        PREFS.set([None; 3]);
+        SAVE.set(None);
     }
 }

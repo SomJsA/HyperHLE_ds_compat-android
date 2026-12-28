@@ -9,6 +9,7 @@ use crate::ds_android_menu::store::{self, Focus, Store, Surface};
 use crate::ds_android_nav::Action;
 use crate::mem::{ConstVoidPtr, MutPtr};
 use crate::Environment;
+use crate::ds_extras::{bits, flags, Request, Status, View};
 use sdl2::controller::Button;
 use std::ffi::c_void;
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -27,14 +28,8 @@ const STORE_READY_TIMEOUT_FRAMES: u16 = 180;
 struct Station {
     owner: u32,
     token: u32,
-    open: bool,
-    loading: bool,
-    applied: bool,
-    failed: bool,
-    focus: u8,
-    modules: u8,
-    queued: Option<u8>,
-    rig: Option<crate::ds_wardrobe::Choice>,
+    view: View,
+    queued: Option<Request>,
     native_surface: Option<Surface>,
     native_focus: Focus,
     native_action: Option<Action>,
@@ -71,75 +66,36 @@ impl Station {
     }
 
     fn snapshot(&self) -> i64 {
-        if self.owner == 0 || (!self.open && self.last_confirmation) { return 0; }
-        let flags = 1 | (u32::from(self.open) << 1) | (u32::from(self.loading) << 2)
-            | (u32::from(self.applied) << 3) | (u32::from(self.failed) << 4)
-            | (u32::from(self.modules) << 5) | (u32::from(self.focus & 3) << 8)
-            | (u32::from(self.native_focus.offline) << 10);
-        // Bit 10 stays the native tab highlight. Cosmetic focus is independent.
-        let flags = flags | self.rig.filter(|_| self.open).map_or(0, |choice| {
-            (1 << 11) | (u32::from(self.focus == 4) << 12)
-                | (choice.selected << 13) | (choice.owned << 15)
-        });
-        ((u64::from(self.token) << 32) | u64::from(flags)) as i64
+        if self.owner == 0 || (!self.view.open && self.last_confirmation) { return 0; }
+        ((u64::from(self.token) << 32) | u64::from(self.view.pack(self.native_focus.offline))) as i64
     }
 
     fn action(&mut self, token: u32, action: i32) {
         if self.owner == 0 || token != self.token { return; }
-        if action == 0 && !self.open && matches!(self.native_surface, Some(Surface::List(_))) {
+        if action == 0 && !self.view.open && matches!(self.native_surface, Some(Surface::List(_))) {
             self.native_action = None;
-            self.rig = None;
-            self.open = true;
-            self.loading = true;
-            self.applied = false;
-            self.failed = false;
-            self.focus = 0;
-            echo!("[DSAndroidIap] opened store={:#x}", self.owner);
-        } else if action == 1 {
-            self.native_action = None;
-            self.rig = None;
-            self.open = false;
-            self.loading = false;
-            self.queued = None;
-            self.ready_streak = 0;
-            self.ready_wait_frames = 0;
-            self.route_disabled = false;
+            self.view = View::opening();
+            self.queued = Some(Request::Read);
             self.token = self.token.wrapping_add(1);
-            echo!("[DSAndroidIap] closed store={:#x}", self.owner);
-        } else if self.open && !self.loading && !self.failed && self.queued.is_none() {
-            match action {
-                2..=4 => { self.focus = (action - 2) as u8; self.activate(); }
-                5 => { self.focus = 3; self.activate(); }
-                6 if self.focus == 4 => self.focus = 2,
-                9 if self.focus == 3 && self.rig.is_some() => self.focus = 4,
-                9 | 10 if self.focus == 4 => self.select_appearance(action == 10),
-                11 | 12 => self.select_appearance(action == 12),
-                6 => self.focus = self.focus.saturating_sub(1),
-                7 => self.focus = (self.focus + 1).min(3),
-                8 => self.activate(),
-                9 | 10 if self.focus < 3 => {
-                    self.modules &= !(1 << self.focus);
-                    self.modules |= u8::from(action == 10) << self.focus;
-                    self.applied = false;
-                }
-                _ => {}
+            echo!("[DSAndroidIap] opened store={:#x}", self.owner);
+        } else if action == 1 && self.view.open {
+            self.native_action = None;
+            self.view.back();
+            self.queued = None;
+            self.token = self.token.wrapping_add(1);
+            if !self.view.open {
+                self.ready_streak = 0;
+                self.ready_wait_frames = 0;
+                self.route_disabled = false;
+                echo!("[DSAndroidIap] closed store={:#x}", self.owner);
             }
+        } else if self.view.open && self.queued.is_none() {
+            let page = self.view.page;
+            self.queued = self.view.input(action);
+            // Retire outstanding touches on a page transition, including finger-up
+            // events delivered to the previous UIKit or Android layout.
+            if self.view.page != page { self.token = self.token.wrapping_add(1); }
         }
-    }
-
-    fn select_appearance(&mut self, forward: bool) {
-        if let Some(choice) = &mut self.rig {
-            choice.step(forward);
-            self.focus = 4;
-            self.applied = false;
-            echo!("[DSwardrobe] preview {}/{}", choice.selected + 1, choice.owned + 1);
-        }
-    }
-
-    fn activate(&mut self) {
-        if self.focus == 4 { self.select_appearance(true); }
-        else if self.focus == 3 { self.queued = Some(self.modules); }
-        else { self.modules ^= 1 << self.focus; self.applied = false; }
     }
 }
 
@@ -160,7 +116,7 @@ pub(crate) fn pad(button: Button, down: bool, fresh_confirm: bool) -> bool {
     if state.owner == 0 { return false; }
     if !down || !fresh_confirm { return true; }
     if button == Button::Back {
-        if state.open { state.input(Action::Back); }
+        if state.view.open { state.input(Action::Back); }
         return true;
     }
     let action = match button {
@@ -178,7 +134,7 @@ pub(crate) fn pad(button: Button, down: bool, fresh_confirm: bool) -> bool {
 
 impl Station {
     fn input(&mut self, action: Action) {
-        if !self.open {
+        if !self.view.open {
             self.request_native(action);
             return;
         }
@@ -298,7 +254,7 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
         None
     };
     crate::ds_wardrobe::ready(env, owner, player);
-    let (token, command, draft, disable_route) = {
+    let (token, request, mut view, disable_route) = {
         let mut state = STATE.lock().unwrap();
         state.observe(owner);
         state.observe_surface(surface);
@@ -307,7 +263,7 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
             state.last_store_state = Some(store_state);
             state.last_confirmation = confirmation;
         }
-        if !state.open {
+        if !state.view.open {
             if !env.window().android_menu_allowed() {
                 state.native_action = None;
                 state.native_focus.active = false;
@@ -321,7 +277,7 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
                 if action.is_some() || (focus.active && matches!(surface, Surface::Confirmation(_))) {
                     let open = store::navigate(env, store, surface, &mut focus, frame, action);
                     let mut state = STATE.lock().unwrap();
-                    if state.owner == owner && state.token == token && !state.open {
+                    if state.owner == owner && state.token == token && !state.view.open {
                         state.native_focus = focus;
                         if open { state.action(token, 0); }
                     }
@@ -329,7 +285,7 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
             }
             return;
         }
-        if !state.loading && state.queued.is_none() { return; }
+        if state.queued.is_none() { return; }
         if ready {
             state.ready_streak = state.ready_streak.saturating_add(1);
             state.ready_wait_frames = 0;
@@ -337,8 +293,8 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
             state.ready_streak = 0;
             state.ready_wait_frames = state.ready_wait_frames.saturating_add(1);
             if state.ready_wait_frames >= STORE_READY_TIMEOUT_FRAMES {
-                state.loading = false;
-                state.failed = true;
+                state.queued = None;
+                state.view.status = Status::Error;
                 echo!("[DSAndroidIap] store readiness timeout owner={owner:#x} state={store_state} confirmation={confirmation}");
             }
             return;
@@ -347,53 +303,61 @@ pub(crate) fn present(env: &mut Environment, frame: u64) {
         let disable_route = !state.route_disabled
             && env.mem.get_bytes_fallible(ConstVoidPtr::from_bits(widget + 0x24), 1) == Some(&[1][..]);
         if disable_route { state.route_disabled = true; }
-        let command = state.queued.take();
-        state.loading = true;
-        (state.token, command, state.rig.filter(|c| c.changed()), disable_route)
+        let request = state.queued.take().expect("checked queued station action");
+        let view = state.view;
+        state.view.status = Status::Loading;
+        (state.token, request, view, disable_route)
     };
     if disable_route {
         let _: () = GuestFunction::from_addr_with_thumb_bit(ENABLE).call_from_host(env, (widget, false));
         echo!("[DSAndroidIap] disabled original network route owner={owner:#x}");
     }
-    let actual = settings(env, player, command);
-    // Guest callbacks may re-enter the host. Never hold STATE while doing this.
-    let rig = crate::ds_wardrobe::choice(env, player);
-    let fitted = draft.map(|selection| command.is_some() && command == actual
-        && crate::ds_wardrobe::animate(env, owner, player, selection));
+    // Settings and fitting can re-enter the host. Never hold the UI lock here.
+    view.run(env, owner, player, request, |env, player, values| {
+        settings(env, player, values.map(bits)).map(flags)
+    });
     let mut state = STATE.lock().unwrap();
     if state.owner != owner || state.token != token { return; }
-    state.loading = false;
-    if fitted == Some(true) {
+    if view.open {
+        state.view = view;
+    } else {
         state.observe(0);
-        return;
     }
-    state.rig = rig;
-    if let Some(actual) = actual { state.modules = actual; }
-    state.applied = command.is_some() && command == actual;
-    state.failed = fitted == Some(false) || actual.is_none() || (command.is_some() && command != actual);
 }
 
 #[cfg(test)]
 mod appearance_tests {
     use super::*;
+    use crate::ds_extras::Page;
+    use crate::ds_wardrobe::Choice;
 
     #[test]
-    fn appearance_draft_does_not_set_module_or_tab_bits() {
-        let mut station = Station { owner: 1, open: true, ..Station::default() };
-        station.rig = Some(crate::ds_wardrobe::Choice { owned: 3, applied: 3, selected: 3 });
-        for action in [7, 7, 7, 9, 9, 9] { station.action(0, action); }
-        let bits = station.snapshot() as u32;
-        assert_eq!((bits >> 10) & 7, 6);
-        assert_eq!((bits >> 13) & 3, 1);
-        assert_eq!((bits >> 15) & 3, 3);
-        assert_eq!(station.modules, 0);
+    fn old_touches_cannot_cross_pages_or_queue_module_writes() {
+        let mut station = Station { owner: 1, view: View::opening(), ..Station::default() };
+        station.view.status = Status::Ready;
+        station.view.rig = Some(Choice::example(3));
+        station.action(0, 14);
+        assert_eq!(station.view.page, Page::Wardrobe);
+        assert_eq!(station.token, 1);
+        station.action(0, 11);
+        assert!(!station.view.rig.unwrap().changed());
+        for tag in [11, 11, 15] { station.action(1, tag); }
+        let packed = station.snapshot() as u32;
+        assert_eq!((packed >> 5) & 7, 0);
+        assert_eq!((packed >> 10) & 3, 2);
+        assert_eq!((packed >> 13) & 3, 1);
+        assert_eq!((packed >> 15) & 3, 3);
+        assert_eq!((packed >> 17) & 3, 2);
+        assert_eq!((packed >> 19) & 1, 0);
+        station.action(1, 5);
+        assert_eq!(station.queued, Some(Request::Wardrobe(station.view.rig.unwrap())));
+        station.action(1, 1);
         assert_eq!(station.queued, None);
-        station.action(0, 7);
-        station.action(0, 8);
-        assert_eq!(station.queued, Some(0));
-        station.action(0, 1);
-        assert_eq!(station.queued, None);
-        assert_eq!(station.rig, None);
-        assert_eq!(station.snapshot() as u32 & (1 << 11), 0);
+        assert_eq!(station.view.page, Page::Home);
+        assert_eq!(station.view.rig, Some(Choice::example(3)));
+        station.action(1, 1); // stale
+        assert!(station.view.open);
+        station.action(2, 1);
+        assert!(!station.view.open);
     }
 }
